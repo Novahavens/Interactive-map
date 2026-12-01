@@ -1,0 +1,181 @@
+// Hands-off claims cockpit (1 Dec 2026): what the map shows a searcher and an approver for one claim.
+// Pure and client-safe: no fetch, no Supabase, no extension calls here.
+//
+//   contactStep      where a home is on the contact ladder: text first, call after a reply with a number
+//   commsLines       the claim's comms log as display lines, newest last
+//   sendAllBatch     the one-tap Send all batch for listings with no number (Furnished Finder and Zillow only)
+//   approvalState    William and Lou both approve every claim; submit unlocks only after both
+
+export type CommsChannel = "quo_text" | "sona_call" | "site_message" | "lookup" | "note" | "approval" | "submit" | "system";
+
+export interface CommsRow {
+  at: string;
+  homeKey: string | null;
+  channel: CommsChannel;
+  direction: "in" | "out" | "none";
+  actor: string;
+  summary: string;
+  body: string | null;
+}
+
+/** A home's status on the agent's graph (agent_state), as the map reads it. */
+export type HomeStatus =
+  | "suggested" | "accepted" | "site_message" | "messaged" | "answers_in" | "ok_to_call" | "called" | "verified"
+  | "ready" | "submitted" | "declined" | "dropped" | "needs_person";
+
+export interface CockpitHome {
+  homeKey: string;
+  title: string;
+  source: "internal" | "furnished_finder" | "zillow" | "other";
+  status: HomeStatus;
+  listingUrl: string | null;
+  hasPhone: boolean;
+  lookupDone: boolean;
+  draft: string | null;
+  siteMessageSent: boolean;
+}
+
+export type StepPhase = "done" | "now" | "later";
+export interface Step { key: string; label: string; phase: StepPhase }
+
+const RANK: Partial<Record<HomeStatus, number>> = {
+  accepted: 0, site_message: 0, messaged: 1, answers_in: 1, ok_to_call: 2, called: 3, verified: 4, ready: 4, submitted: 4,
+};
+
+/** The contact ladder for one home, in the words a searcher reads. "now" is what the home is waiting on. */
+export function contactSteps(h: CockpitHome): Step[] {
+  const r = RANK[h.status] ?? -1;
+  const at = (n: number): StepPhase => (r > n ? "done" : r === n ? "now" : "later");
+  const steps: Step[] = [];
+  let first: StepPhase = at(0);
+  if (!h.hasPhone || h.siteMessageSent || h.status === "site_message") {
+    if (h.status === "site_message") steps.push({ key: "site", label: "Site message ready for Send all", phase: "now" });
+    else if (h.siteMessageSent) steps.push({ key: "site", label: "Site message sent with Send all", phase: "done" });
+    else if (!h.lookupDone) steps.push({ key: "lookup", label: "Looking up the owner's number", phase: r === 0 ? "now" : "later" });
+    if (steps.length && steps[0].phase === "now") first = "later";
+  } else if (h.lookupDone) {
+    steps.push({ key: "lookup", label: "Number found for the owner", phase: "done" });
+  }
+  if (!h.siteMessageSent) steps.push({ key: "text", label: "Text from the Nova Havens line", phase: first });
+  steps.push({ key: "reply", label: "Landlord replies with a number", phase: at(1) });
+  steps.push({ key: "call", label: "Sona calls and confirms", phase: r >= 4 ? "done" : r >= 2 ? "now" : "later" });
+  return steps;
+}
+
+const BADGE: Record<HomeStatus, { label: string; tone: "ok" | "amber" | "info" | "bad" | "muted" }> = {
+  suggested: { label: "Suggested", tone: "muted" },
+  accepted: { label: "Assigned", tone: "muted" },
+  site_message: { label: "Site message ready", tone: "amber" },
+  messaged: { label: "Texted, waiting", tone: "amber" },
+  answers_in: { label: "Replied", tone: "info" },
+  ok_to_call: { label: "Replied with number", tone: "ok" },
+  called: { label: "Called, checking", tone: "info" },
+  verified: { label: "Verified by call", tone: "ok" },
+  ready: { label: "Ready to approve", tone: "ok" },
+  submitted: { label: "Submitted", tone: "ok" },
+  declined: { label: "Declined", tone: "bad" },
+  dropped: { label: "Dropped", tone: "bad" },
+  needs_person: { label: "Needs you", tone: "amber" },
+};
+export const statusBadge = (s: HomeStatus) => BADGE[s] ?? { label: s, tone: "muted" as const };
+
+/** The comms log, oldest first, one line each. Bodies are cut at 400 characters for the panel. */
+export function commsLines(rows: CommsRow[], homeTitles: Record<string, string> = {}) {
+  return [...rows]
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    .map((r) => ({
+      ...r,
+      who: r.actor === "landlord" && r.homeKey ? `${homeTitles[r.homeKey] ?? "Landlord"} landlord` : r.actor === "agent" ? "Agent" : r.actor,
+      incoming: r.direction === "in",
+      text: r.body ? (r.body.length > 400 ? r.body.slice(0, 399) + "…" : r.body) : null,
+    }));
+}
+
+export const SEND_ALL_MAX = 10;
+const SEND_ALL_HOSTS = new Set(["www.furnishedfinder.com", "www.zillow.com"]);
+
+/** The batch the searcher's one tap sends (via the Nova Havens extension), and what was left out and why. */
+export function sendAllBatch(claimId: string, homes: CockpitHome[]) {
+  const items: { homeId: string; url: string; draft: string }[] = [];
+  const skipped: { homeKey: string; reason: string }[] = [];
+  for (const h of homes) {
+    if (h.status !== "site_message" || h.siteMessageSent) continue;
+    let host = "";
+    try { host = h.listingUrl ? new URL(h.listingUrl).host : ""; } catch { host = ""; }
+    if (!h.listingUrl?.startsWith("https://") || !SEND_ALL_HOSTS.has(host)) { skipped.push({ homeKey: h.homeKey, reason: "Not a Furnished Finder or Zillow listing" }); continue; }
+    if (!h.draft) { skipped.push({ homeKey: h.homeKey, reason: "No drafted message yet" }); continue; }
+    if (items.length >= SEND_ALL_MAX) { skipped.push({ homeKey: h.homeKey, reason: `Only ${SEND_ALL_MAX} per batch` }); continue; }
+    items.push({ homeId: h.homeKey, url: h.listingUrl, draft: h.draft.slice(0, 2000) });
+  }
+  return { batchId: `${claimId}:${items.map((i) => i.homeId).join(",")}`, items, skipped };
+}
+
+export type ApprovalValue = "approved" | "waiting" | "hold" | "reject";
+export const APPROVERS = [{ key: "william", name: "William" }, { key: "lou", name: "Lou" }] as const;
+
+/** William and Lou both approve every claim (Fuzz, 1 Dec 2026). */
+export function approvalState(approvals: Partial<Record<"william" | "lou", ApprovalValue>>) {
+  const rows = APPROVERS.map((p) => ({ ...p, value: (approvals[p.key] ?? "waiting") as ApprovalValue }));
+  const held = rows.filter((r) => r.value === "hold" || r.value === "reject");
+  const waiting = rows.filter((r) => r.value === "waiting");
+  return {
+    rows,
+    both: rows.every((r) => r.value === "approved"),
+    line: held.length
+      ? `${held.map((r) => r.name).join(" and ")} put this on hold`
+      : waiting.length
+        ? `Waiting for ${waiting.map((r) => r.name).join(" and ")}`
+        : "Both approved",
+  };
+}
+
+/** Where an approved claim goes: Nearsite claims to Nearsite, every other claim by email on its company's template. */
+export const submitRoute = (source: string) => (source === "nearsite" ? "Nearsite proposal" : "Email on the company's template");
+
+// ---------------------------------------------------------------- GET /api/claim/:id/cockpit
+export interface CockpitResponse {
+  enabled: boolean;
+  found: boolean;
+  source: string | null;
+  searcher: string | null;
+  stage: string | null;
+  approvals: Partial<Record<"william" | "lou", ApprovalValue>>;
+  homes: CockpitHome[];
+  comms: CommsRow[];
+}
+
+export const COCKPIT_OFF: CockpitResponse = { enabled: false, found: false, source: null, searcher: null, stage: null, approvals: {}, homes: [], comms: [] };
+
+type Row = Record<string, unknown>;
+const isRow = (v: unknown): v is Row => v !== null && typeof v === "object" && !Array.isArray(v);
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
+const SOURCES = new Set(["internal", "furnished_finder", "zillow"]);
+const STATUSES = new Set<HomeStatus>(["suggested", "accepted", "site_message", "messaged", "answers_in", "ok_to_call", "called", "verified",
+  "ready", "submitted", "declined", "dropped", "needs_person"]);
+const CHANNELS = new Set<CommsChannel>(["quo_text", "sona_call", "site_message", "lookup", "note", "approval", "submit", "system"]);
+const APPROVALS = new Set<ApprovalValue>(["approved", "waiting", "hold", "reject"]);
+
+/** Turns map_agent_cockpit's JSON into the response; anything malformed is dropped, never guessed. */
+export function toCockpitResponse(data: unknown): CockpitResponse {
+  if (!isRow(data) || data.ok !== true || data.found !== true) return { ...COCKPIT_OFF, enabled: true };
+  const approvals: CockpitResponse["approvals"] = {};
+  if (isRow(data.approvals)) for (const k of ["william", "lou"] as const) {
+    const v = data.approvals[k];
+    if (typeof v === "string" && APPROVALS.has(v as ApprovalValue)) approvals[k] = v as ApprovalValue;
+  }
+  const homes: CockpitHome[] = (Array.isArray(data.homes) ? data.homes : []).filter(isRow).flatMap((h) => {
+    const key = str(h.home_key), status = str(h.status) as HomeStatus | null;
+    if (!key || !status || !STATUSES.has(status)) return [];
+    const src = str(h.source);
+    return [{ homeKey: key, title: str(h.title) ?? key, source: (src && SOURCES.has(src) ? src : "other") as CockpitHome["source"], status,
+              listingUrl: str(h.listing_url), hasPhone: h.has_phone === true, lookupDone: h.lookup_done === true, draft: str(h.draft),
+              siteMessageSent: h.site_message_sent === true }];
+  });
+  const comms: CommsRow[] = (Array.isArray(data.comms) ? data.comms : []).filter(isRow).flatMap((c) => {
+    const ch = str(c.channel) as CommsChannel | null, at = str(c.at), summary = str(c.summary);
+    if (!ch || !CHANNELS.has(ch) || !at || !summary) return [];
+    const dir = c.direction === "in" || c.direction === "out" ? c.direction : "none";
+    return [{ at, homeKey: str(c.home_key), channel: ch, direction: dir, actor: str(c.actor) ?? "agent", summary, body: str(c.body) }];
+  });
+  return { enabled: true, found: true, source: str(data.source), searcher: str(data.searcher), stage: str(data.stage), approvals, homes, comms };
+}

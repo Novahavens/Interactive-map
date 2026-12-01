@@ -1,0 +1,34 @@
+import { approvalState, submitRoute, type CockpitResponse } from "@/lib/cockpit";
+import { cn } from "@/lib/utils";
+
+/**
+ * William and Lou both approve every claim (in Slack). Read-only here: the map shows where the approval stands
+ * and where the options go once both have said yes. Nothing is approved or submitted from the map.
+ */
+export default function ApprovalPanel({ data, className }: { data: CockpitResponse; className?: string }) {
+  const a = approvalState(data.approvals);
+  const ready = data.homes.filter((h) => h.status === "ready").length;
+  return (
+    <div className={cn("flex flex-col gap-2 rounded-lg border border-line bg-surface p-3", className)} data-approval={a.both ? "both" : "waiting"}>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="nh-eyebrow">Approve and submit</span>
+        <span className="text-[12px] text-muted">{submitRoute(data.source ?? "")}</span>
+      </div>
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {a.rows.map((r) => (
+          <li key={r.key} className="flex items-center justify-between gap-2 text-[13px]">
+            <span>{r.name}</span>
+            <span className={cn("inline-flex h-5 items-center rounded-full border px-2 text-[11.5px] font-medium",
+              r.value === "approved" ? "border-ok-line bg-ok-bg text-ok-ink" : r.value === "waiting" ? "border-line bg-surface-muted text-muted" : "border-amber-line bg-amber-bg text-amber-ink")}>
+              {r.value === "approved" ? "Approved" : r.value === "waiting" ? "Waiting" : r.value === "hold" ? "On hold" : "Rejected"}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="m-0 text-[12.5px] text-muted">
+        {ready ? `${ready} home${ready === 1 ? "" : "s"} passed the checker. ` : "No home has passed the checker yet. "}
+        {a.both ? "Both approved: the agent submits next." : `${a.line}. Approvals happen in Slack.`}
+      </p>
+    </div>
+  );
+}
