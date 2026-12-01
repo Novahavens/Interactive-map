@@ -20,9 +20,10 @@ INBOX_TYPES = {"human_pick", "submit_pressed", "person_action"}
 
 
 def _when(v) -> str | None:
-    """The time a person acted (an ISO timestamp from the row), so a late-processed row is judged at the moment it
-    happened, not when the runtime got to it. Anything that isn't a timestamp is ignored (found 1 Dec 2026: rows
-    processed after a request's expiry were silently dropped because they were judged at the wall clock)."""
+    """The time a person acted (an ISO timestamp from the row), kept on the event as `acted_at` for the record.
+    It is never the runtime's clock: expiry and every outward step are judged at the time the row is processed,
+    so an action queued before a request expired can't send outreach after it (Vercel review, 1 Dec 2026).
+    Anything that isn't a timestamp is ignored."""
     if not v:
         return None
     try:
@@ -42,7 +43,7 @@ def from_inbox(row: dict) -> tuple[str, dict]:
         p = json.loads(p)
     ev: dict = {"type": t, "by": row.get("created_by")}
     if _when(row.get("created_at")):
-        ev["now"] = _when(row.get("created_at"))
+        ev["acted_at"] = _when(row.get("created_at"))
     if t == "human_pick":
         if p.get("decision") not in ("accept", "decline"):
             raise ValueError("decision must be accept or decline")
@@ -54,12 +55,16 @@ def from_inbox(row: dict) -> tuple[str, dict]:
     return claim_key(row["claim_id"]), ev
 
 
-def consume_inbox(rt: Runtime, rows: Iterable[dict], mark: Callable[[int, str | None], None]) -> dict:
-    """Applies each unprocessed inbox row once, oldest first. `mark(id, error)` records it as done."""
+def consume_inbox(rt: Runtime, rows: Iterable[dict], mark: Callable[[int, str | None], None],
+                  now: datetime | None = None) -> dict:
+    """Applies each unprocessed inbox row once, oldest first. `mark(id, error)` records it as done.
+    `now` is the processing time (the wall clock unless a caller or test fixes it)."""
     done, failed = 0, 0
     for row in sorted(rows, key=lambda r: r["id"]):
         try:
             key, ev = from_inbox(row)
+            if now:
+                ev["now"] = now.isoformat()
             rt.send(key, ev)
             mark(row["id"], None)
             done += 1
@@ -69,14 +74,16 @@ def consume_inbox(rt: Runtime, rows: Iterable[dict], mark: Callable[[int, str | 
     return {"applied": done, "refused": failed}
 
 
-def on_approvals(rt: Runtime, batch: dict, rows: list[dict], cfg: dict) -> dict:
+def on_approvals(rt: Runtime, batch: dict, rows: list[dict], cfg: dict, now: datetime | None = None) -> dict:
     """batch: {"batch_id", "claims": [claim keys]}. Resumes each claim with the approval state.
     Only rows whose Slack id matches the configured approver count (approvals.from_rows)."""
     ap = A.from_rows(rows, batch["batch_id"], cfg)
     times = [w for w in (_when(r.get("pressed_at")) for r in rows) if w]
     ev = {"type": "approvals", "approvals": ap, "batch_id": batch["batch_id"]}
     if times:
-        ev["now"] = max(times)
+        ev["acted_at"] = max(times)
+    if now:
+        ev["now"] = now.isoformat()
     out = {}
     for key in batch["claims"]:
         out[key] = rt.send(key, dict(ev))["stage"]

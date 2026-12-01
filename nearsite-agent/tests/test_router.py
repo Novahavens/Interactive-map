@@ -22,7 +22,7 @@ def test_inbox_rows_resume_the_right_claim_once(rt, claims):
             {"id": 1, "claim_id": "nearsite:90003", "home_key": k, "type": "human_pick", "payload": json.dumps({"decision": "accept"}), "created_by": "Will", "created_at": at(2)},
             {"id": 3, "claim_id": "nearsite:90003", "home_key": k, "type": "submitted", "payload": {}},
             {"id": 4, "claim_id": "nearsite:90003", "home_key": "nope", "type": "human_pick", "payload": {"decision": "accept"}, "created_at": at(2)}]
-    out = Rt.consume_inbox(rt, rows, lambda i, e: marks.__setitem__(i, e))
+    out = Rt.consume_inbox(rt, rows, lambda i, e: marks.__setitem__(i, e), now=T0 + timedelta(minutes=2))
     assert out == {"applied": 2, "refused": 2}
     assert marks[1] is None and marks[2] is None and "can't send submitted" in marks[3] and "unknown home" in marks[4]
     v = rt.app.get_state(rt.config("90003")).values["c"]["homes"]
@@ -36,10 +36,10 @@ def test_slack_approvals_need_both_real_people(rt, claims, fx, cfg):
     batch = {"batch_id": "b1", "claims": ["nearsite:90003"]}
     rows = [{"batch_id": "b1", "person": "william", "action": "approve", "slack_user": W, "pressed_at": at(7)},
             {"batch_id": "b1", "person": "lou", "action": "approve", "slack_user": "UIMPOSTER", "pressed_at": at(7)}]
-    r = Rt.on_approvals(rt, batch, rows, cfg)
+    r = Rt.on_approvals(rt, batch, rows, cfg, now=T0 + timedelta(minutes=7))
     assert r["approvals"] == {"william": "approved", "lou": "waiting"}
     rows.append({"batch_id": "b1", "person": "lou", "action": "approve", "slack_user": L, "pressed_at": at(8)})
-    Rt.on_approvals(rt, batch, rows, cfg)
+    Rt.on_approvals(rt, batch, rows, cfg, now=T0 + timedelta(minutes=8))
     assert rt.status("90003")["work"]["nearsite:90003:-:submit_claim:0"] == "held_switch_off"
 
 
@@ -78,3 +78,19 @@ def test_projection_is_written_for_the_map(tmp_path, claims, cfg):
     r.send("90003", {"type": "homes_scored", "homes": homes(claims), "now": at(1)})
     p = seen["nearsite:90003"]
     assert p["stage"] == "sourcing" and len(p["homes"]) == 3 and p["homes"][homes(claims)[0]["home_key"]]["label"].startswith("Suggested")
+
+
+def test_a_row_queued_before_expiry_sends_nothing_after_it(rt, claims):
+    """Vercel review, 1 Dec 2026: the row's own time must not stand in for the clock, or a tick queued before the
+    request expired could send outreach after it."""
+    rt.start(rec(claims), T0)
+    rt.send("90003", {"type": "homes_scored", "homes": homes(claims), "now": at(1)})
+    k = homes(claims)[0]["home_key"]
+    row = {"id": 1, "claim_id": "nearsite:90003", "home_key": k, "type": "human_pick", "payload": {"decision": "accept"}, "created_at": at(2)}
+    _, ev = Rt.from_inbox(row)
+    assert "now" not in ev and ev["acted_at"] == at(2)
+    later = T0 + timedelta(days=60)
+    Rt.consume_inbox(rt, [row], lambda i, e: None, now=later)
+    st = rt.status("90003")
+    assert not any(":send_outreach:" in w and v in ("queued", "in_progress", "ready") for w, v in st["work"].items())
+    assert rt.app.get_state(rt.config("90003")).values["c"]["homes"][k]["status"] != "accepted"
