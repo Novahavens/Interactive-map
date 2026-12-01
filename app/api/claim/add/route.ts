@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { readClaim, createSubitem, MondayError, DRY_RUN } from "@/lib/monday";
 import { supabase } from "@/lib/supabase";
 import { asMapStatus } from "@/lib/status";
+import { roadMilesToProperty } from "@/lib/road-distance";
+import { optionName, type DistanceSource } from "@/lib/road-distance-core";
 import type { AddToClaimRequest, AddToClaimResponse, ApiError } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -67,27 +69,36 @@ export async function POST(req: NextRequest) {
 
     // 3 + 4. Single mutation, verified, rolled back on a half-write.
     const rate = prop.monthly_rate != null ? ` $${Math.round(Number(prop.monthly_rate)).toLocaleString("en-US")}` : "";
-    const name = `${(prop.name ?? "Property").trim()}${rate}`.slice(0, 255);
+    const name = `${(prop.name ?? "Property").trim()}${rate}`;
 
-    // Distance to the claim's loss address, computed server-side with the same
-    // PostGIS geography formula the map itself uses (properties_within_radius),
-    // so this figure always matches what's shown elsewhere. Best-effort only —
-    // a claim with no loss location just leaves the subitem's distance column blank.
+    // Distance to the claim's loss address. Road miles (driving) from the road-distance edge function when
+    // ROAD_DISTANCE=on; otherwise, or if that call fails, the straight-line PostGIS figure the map has always
+    // used, and the option's name then says "(straight line)" so nobody mistakes it for a driving distance.
+    // Best-effort only: a claim with no loss location just leaves the subitem's distance column blank.
     let distanceMiles: number | null = null;
+    let distanceSource: DistanceSource | null = null;
     if (claim.loss) {
-      const { data: dist, error: distErr } = await supabase().rpc("property_distance_miles", {
-        p_monday_item_id: propertyId,
-        p_lat: claim.loss.lat,
-        p_lng: claim.loss.lng,
-      });
-      if (distErr) {
-        console.error("property_distance_miles failed", distErr.message);
-      } else if (typeof dist === "number") {
-        distanceMiles = dist;
+      const road = await roadMilesToProperty(claim.loss, propertyId);
+      if (road) {
+        distanceMiles = road.miles;
+        distanceSource = road.source;
+      } else {
+        const { data: dist, error: distErr } = await supabase().rpc("property_distance_miles", {
+          p_monday_item_id: propertyId,
+          p_lat: claim.loss.lat,
+          p_lng: claim.loss.lng,
+        });
+        if (distErr) {
+          console.error("property_distance_miles failed", distErr.message);
+        } else if (typeof dist === "number") {
+          distanceMiles = dist;
+          // Before road miles are switched on, names stay exactly as they were.
+          distanceSource = process.env.ROAD_DISTANCE?.trim().toLowerCase() === "on" ? "straight_line" : null;
+        }
       }
     }
 
-    const subitemId = await createSubitem(claimId, name, propertyId, distanceMiles);
+    const subitemId = await createSubitem(claimId, optionName(name, distanceSource), propertyId, distanceMiles);
 
     return NextResponse.json<AddToClaimResponse>({ ok: true, subitemId, alreadyAttached: false, ...(DRY_RUN && { dryRun: true }) }, { status: 201 });
   } catch (e) {

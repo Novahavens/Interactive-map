@@ -197,7 +197,7 @@ The shapes are there so the three read apart without relying on red versus green
 
 **Add to claim** (bottom of the panel) creates one sub-item on the selected claim with status *To Do* (never *Ready to Submit*: a new option hasn't been vetted yet), linked to the property and with *Distance to Loss (mi)* filled in. The pin turns black. One at a time is deliberate — it's the quality gate.
 
-**Distance to Loss (mi)** (column `numeric_mm7np0z7` on the sub-item board) is the same "X mi from the loss" figure the panel shows: the straight-line distance from the claim's loss address to the property, to two decimals. It's written when the map creates the option.
+**Distance to Loss (mi)** (column `numeric_mm7np0z7` on the sub-item board) is the driving distance from the claim's loss address to the property, to two decimals, from the `road-distance` edge function (Google Routes) once `ROAD_DISTANCE=on`. If the road lookup fails, it falls back to the straight-line figure and the option's name ends in "(straight line)". With `ROAD_DISTANCE` unset it is the straight-line figure, as before. It's written when the map creates the option. See [docs/ROAD-DISTANCE.md](docs/ROAD-DISTANCE.md).
 - It's left blank if the claim has no loss address in Monday, or the property isn't on the map yet.
 - Options added by hand in Monday aren't touched. Their distance is whatever the person enters.
 
@@ -381,7 +381,7 @@ sequenceDiagram
 | `GET /api/claim/[claimId]` | Loss address, needs, claim brief, attached options + pins | Monday + `properties_by_ids_v2` |
 | `GET /api/claim/[claimId]/summary` | `{ subject, text, html, optionCount, recipient }` | Monday + `property_detail` + `property_distance_miles` |
 | `POST /api/claim/[claimId]/summary` | Logs the summary as a Monday update (body rebuilt server-side) | Monday `create_update` |
-| `POST /api/claim/add` | Creates the linked sub-item (status *To Do*) and writes *Distance to Loss* into `numeric_mm7np0z7`. Refuses a red property, by group or owner | Monday + `property_map_status` + `property_distance_miles` |
+| `POST /api/claim/add` | Creates the linked sub-item (status *To Do*) and writes *Distance to Loss* into `numeric_mm7np0z7` (road miles when `ROAD_DISTANCE=on`). Refuses a red property, by group or owner | Monday + `property_map_status` + `road-distance` edge function, else `property_distance_miles` |
 | `GET /api/claim/[claimId]/outside` | Housing agent (`outside`). Outside homes from the agent's latest search, fitting first, then by rank. Cached 15 s | `map_outside_homes` |
 | `GET /api/claim/[claimId]/scores` | Housing agent (`bestMatch`). Match scores for the claim's options; empty is normal for unscored claims | `map_claim_scores` |
 | `GET /api/claim/[claimId]/submit-status` | Housing agent (`submit`). Read-only: To Do → Ready → Submitted, or Blocked with a reason | `map_submit_status` |
@@ -403,7 +403,7 @@ Each housing agent route answers `{ "enabled": false, … }` (or `state: "off"`,
 |---|---|---|
 | [PROPERTY DATABASE](https://novahavens-company.monday.com/boards/18415735059) | `18415735059` | Every property: location, type, beds/baths, rent and fees, pets, owner, photos, notes, *Availability* + *Availability Checked* (set by the availability monitor), *Last Contact Date*, *ZZ.Status* (Good link / BAD LINK / Missing Link). Groups: *PROPERTY DATA BASE* (and the older *Data Base*), *OWNER PREFERED*, *OWNER DO NOT USE*. |
 | [Claim Process Board](https://novahavens-company.monday.com/boards/9030696652) | `9030696652` | One item per claim. Used here: *Damaged Residence Address*, family needs, *Current Status*, *Relocation Specialist* + *Specialist Email*, and the groups *New Housing Request* / *New Option Needed* (active) and the testing group. |
-| Subitems of Claim Process Board | `9205253360` | The options on a claim — linked via *Property Selected* (`board_relation_mm441`), with *Status* and *Distance to Loss (mi)* (`numeric_mm7np0z7`, written by **Add to claim** only). Active options feed the "On claim …" chips. |
+| Subitems of Claim Process Board | `9205253360` | The options on a claim — linked via *Property Selected* (`board_relation_mm441`), with *Status* and *Distance to Loss (mi)* (`numeric_mm7np0z7`, written by **Add to claim** and by Nearsite 14 auto options). Active options feed the "On claim …" chips. |
 | [Landlord & PMs Contact](https://novahavens-company.monday.com/boards/9616452671) | `9616452671` | Owners and property managers with *Approvement Status* (*Preferred* / *DO NOT USE*), note, phone and email, linked to their properties (*Property Ownership*). Drives red and green; changes reach the map through a webhook. |
 
 ### Supabase — *Interactive Map database* (`nmandvqfuwvqxeabptjd`)
