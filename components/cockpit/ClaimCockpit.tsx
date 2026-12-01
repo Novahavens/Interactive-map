@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { COCKPIT_OFF, type CockpitHome, type CockpitResponse } from "@/lib/cockpit";
 import { cn } from "@/lib/utils";
 import ApprovalPanel from "./ApprovalPanel";
@@ -16,16 +16,29 @@ const SOURCE = { internal: "Our home", furnished_finder: "Furnished Finder", zil
  * feature is off. `initial` lets the dev preview pass fictional data instead of reading the API.
  */
 export default function ClaimCockpit({ claimId, initial, className }: { claimId: string; initial?: CockpitResponse; className?: string }) {
-  const [data, setData] = useState<CockpitResponse>(initial ?? COCKPIT_OFF);
+  // Data is kept with the claim it belongs to, so a switch to another claim never shows (or sends from) the
+  // previous claim's homes while the new claim loads.
+  const [loaded, setLoaded] = useState<{ claimId: string; data: CockpitResponse }>({ claimId, data: initial ?? COCKPIT_OFF });
   const [tab, setTab] = useState<"homes" | "comms">("homes");
   const [pick, setPick] = useState<string | null>(null);
+  const current = useRef(claimId);
+  useEffect(() => { current.current = claimId; }, [claimId]);
 
   const load = useCallback(async () => {
     if (initial) return;
+    const id = claimId;
     try {
-      const r = await fetch(`/api/claim/${encodeURIComponent(claimId)}/cockpit`, { cache: "no-store" });
-      if (r.ok) setData((await r.json()) as CockpitResponse);
+      const r = await fetch(`/api/claim/${encodeURIComponent(id)}/cockpit`, { cache: "no-store" });
+      if (!r.ok) return;
+      const body = (await r.json()) as CockpitResponse;
+      if (current.current === id) setLoaded({ claimId: id, data: body });   // drop answers for a claim no longer shown
     } catch { /* keep what we have; the next refresh tries again */ }
+  }, [claimId, initial]);
+
+  useEffect(() => {
+    setPick(null);
+    setTab("homes");
+    if (initial) setLoaded({ claimId, data: initial });
   }, [claimId, initial]);
 
   useEffect(() => {
@@ -35,6 +48,7 @@ export default function ClaimCockpit({ claimId, initial, className }: { claimId:
     return () => clearInterval(t);
   }, [load, initial]);
 
+  const data = loaded.claimId === claimId ? loaded.data : COCKPIT_OFF;
   if (!data.enabled || !data.found) return null;
   const titles = Object.fromEntries(data.homes.map((h) => [h.homeKey, h.title]));
   const selected: CockpitHome | undefined = data.homes.find((h) => h.homeKey === pick) ?? data.homes[0];
@@ -71,7 +85,7 @@ export default function ClaimCockpit({ claimId, initial, className }: { claimId:
             ))}
           </ul>
           {selected && <ContactLadder home={selected} className="rounded-lg border border-line bg-surface p-3" />}
-          <SendAll claimId={claimId} homes={data.homes} onSent={load} />
+          <SendAll key={claimId} claimId={claimId} homes={data.homes} onSent={load} />
         </>
       ) : (
         <CommsLog rows={data.comms} homeTitles={titles} />
