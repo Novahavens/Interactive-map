@@ -23,7 +23,7 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import {
   chunk, haversineMiles, isLatLng, metersToMiles, parseGoogleMatrix, parseOrsMatrix, parseProvider, plausible,
-  pointKey, renameMiles, round2, safeEqual, type LatLng, type Provider, type Source,
+  keepsApproval, pointKey, renameMiles, round2, safeEqual, toCoord, type LatLng, type Provider, type Source,
 } from "./logic.ts";
 
 let client: SupabaseClient | undefined;
@@ -224,7 +224,7 @@ async function claimPin(claimRef: string): Promise<LatLng | null> {
   const { data, error } = await supabase().from("search_claims").select("lat, lng")
     .eq("claim_ref", claimRef).limit(1).maybeSingle();
   if (error) throw new Error(`search_claims read failed: ${error.message}`);
-  const p = { lat: Number((data as { lat?: unknown } | null)?.lat), lng: Number((data as { lng?: unknown } | null)?.lng) };
+  const p = { lat: toCoord((data as { lat?: unknown } | null)?.lat), lng: toCoord((data as { lng?: unknown } | null)?.lng) };
   return data && isLatLng(p) ? p : null;
 }
 
@@ -238,7 +238,7 @@ async function lookup(body: LookupBody) {
   const pins = await propertyPins(raw.map((d) => (typeof d.propertyId === "string" || typeof d.propertyId === "number") ? String(d.propertyId) : "").filter((s) => /^\d+$/.test(s)));
   const dests: Dest[] = raw.map((d, i) => {
     const key = String(d.key ?? d.propertyId ?? i);
-    const own = { lat: Number(d.lat), lng: Number(d.lng) };
+    const own = { lat: toCoord(d.lat), lng: toCoord(d.lng) };
     const point = isLatLng(own) ? own : pins.get(String(d.propertyId ?? "")) ?? null;
     return { key, point };
   });
@@ -311,8 +311,19 @@ async function backfillDryRun(body: { cursor?: unknown; limit?: unknown }) {
     };
   });
   if (rows.length) {
-    const { error } = await supabase().from("road_distance_backfill").upsert(rows, { onConflict: "subitem_id" });
-    if (error) throw new Error(`road_distance_backfill upsert failed: ${error.message}`);
+    // A re-run never overwrites a row already written to Monday, and an approval survives only if the
+    // figure and name it approved are unchanged; otherwise the row goes back to unapproved for review.
+    const { data: prevRows, error: readErr } = await supabase().from("road_distance_backfill")
+      .select("subitem_id, approved, new_miles, new_name, written_at").in("subitem_id", rows.map((r) => r.subitem_id));
+    if (readErr) throw new Error(`road_distance_backfill read failed: ${readErr.message}`);
+    type Prev = { subitem_id: string; approved: boolean; new_miles: number | string | null; new_name: string | null; written_at: string | null };
+    const prev = new Map(((prevRows ?? []) as Prev[]).map((p) => [p.subitem_id, p]));
+    const fresh = rows.filter((r) => !prev.get(r.subitem_id)?.written_at)
+      .map((r) => ({ ...r, approved: keepsApproval(prev.get(r.subitem_id), r) }));
+    if (fresh.length) {
+      const { error } = await supabase().from("road_distance_backfill").upsert(fresh, { onConflict: "subitem_id" });
+      if (error) throw new Error(`road_distance_backfill upsert failed: ${error.message}`);
+    }
   }
   return json({ processed: rows.length, cursor: page.cursor, providerError: providerError ?? null });
 }

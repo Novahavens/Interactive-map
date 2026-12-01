@@ -25,6 +25,11 @@ export function metersToMiles(m: number): number {
   return round2(m / METERS_PER_MILE);
 }
 
+/** Number(null) and Number("") are 0, which would put a missing pin at 0,0. This keeps them missing. */
+export function toCoord(v: unknown): number {
+  return v == null || (typeof v === "string" && v.trim() === "") ? NaN : Number(v);
+}
+
 export function isLatLng(p: unknown): p is LatLng {
   const o = p as LatLng | null;
   return !!o && Number.isFinite(o.lat) && Number.isFinite(o.lng) && Math.abs(o.lat) <= 90 && Math.abs(o.lng) <= 180;
@@ -73,6 +78,16 @@ export function parseOrsMatrix(body: unknown, count: number): (number | null)[] 
     out[i] = typeof m === "number" && Number.isFinite(m) ? m : null;
   }
   return out;
+}
+
+/** Whether a dry-run row keeps its approval: only if what would be written has not changed since it was approved. */
+export function keepsApproval(
+  prev: { approved: boolean; new_miles: number | string | null; new_name: string | null } | undefined,
+  next: { new_miles: number | null; new_name: string | null },
+): boolean {
+  if (!prev?.approved) return false;
+  const a = prev.new_miles == null ? null : Number(prev.new_miles);
+  return a === next.new_miles && (prev.new_name ?? null) === (next.new_name ?? null);
 }
 
 /** A road distance shorter than the straight line, or absurdly longer, is a bad route (snapped to the wrong

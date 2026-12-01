@@ -1,6 +1,6 @@
 import { assertEquals } from "jsr:@std/assert@1";
 import {
-  haversineMiles, metersToMiles, parseGoogleMatrix, parseOrsMatrix, parseProvider, plausible, pointKey, renameMiles, tagIfStraight,
+  keepsApproval, toCoord, haversineMiles, metersToMiles, parseGoogleMatrix, parseOrsMatrix, parseProvider, plausible, pointKey, renameMiles, tagIfStraight,
 } from "./logic.ts";
 
 Deno.test("haversine matches a known distance (Dallas to Fort Worth city halls, about 30.5 mi)", () => {
@@ -63,4 +63,21 @@ Deno.test("map names get the tag only for a fallback, within 255 chars", () => {
   assertEquals(tagIfStraight("Oak St $3,200", "straight_line"), "Oak St $3,200 (straight line)");
   assertEquals(tagIfStraight("x".repeat(255), "straight_line").length, 255);
   assertEquals(tagIfStraight("x".repeat(255), "straight_line").endsWith("(straight line)"), true);
+});
+
+Deno.test("missing coordinates stay missing instead of becoming 0,0", () => {
+  assertEquals(Number.isNaN(toCoord(null)), true);
+  assertEquals(Number.isNaN(toCoord(undefined)), true);
+  assertEquals(Number.isNaN(toCoord(" ")), true);
+  assertEquals(toCoord("30.5"), 30.5);
+  assertEquals(toCoord(0), 0);
+});
+
+Deno.test("an approval survives a re-run only if the row is unchanged", () => {
+  const next = { new_miles: 5.2, new_name: "A – 5.2 mi" };
+  assertEquals(keepsApproval(undefined, next), false);
+  assertEquals(keepsApproval({ approved: false, new_miles: 5.2, new_name: "A – 5.2 mi" }, next), false);
+  assertEquals(keepsApproval({ approved: true, new_miles: "5.2", new_name: "A – 5.2 mi" }, next), true);
+  assertEquals(keepsApproval({ approved: true, new_miles: 5.3, new_name: "A – 5.2 mi" }, next), false);
+  assertEquals(keepsApproval({ approved: true, new_miles: 5.2, new_name: "A – 5.3 mi" }, next), false);
 });
