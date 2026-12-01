@@ -18,10 +18,10 @@ def test_inbox_rows_resume_the_right_claim_once(rt, claims):
     rt.send("90003", {"type": "homes_scored", "homes": homes(claims), "now": at(1)})
     k = homes(claims)[0]["home_key"]
     marks = {}
-    rows = [{"id": 2, "claim_id": "nearsite:90003", "home_key": homes(claims)[1]["home_key"], "type": "human_pick", "payload": {"decision": "decline"}},
-            {"id": 1, "claim_id": "nearsite:90003", "home_key": k, "type": "human_pick", "payload": json.dumps({"decision": "accept"}), "created_by": "Will"},
+    rows = [{"id": 2, "claim_id": "nearsite:90003", "home_key": homes(claims)[1]["home_key"], "type": "human_pick", "payload": {"decision": "decline"}, "created_at": at(2)},
+            {"id": 1, "claim_id": "nearsite:90003", "home_key": k, "type": "human_pick", "payload": json.dumps({"decision": "accept"}), "created_by": "Will", "created_at": at(2)},
             {"id": 3, "claim_id": "nearsite:90003", "home_key": k, "type": "submitted", "payload": {}},
-            {"id": 4, "claim_id": "nearsite:90003", "home_key": "nope", "type": "human_pick", "payload": {"decision": "accept"}}]
+            {"id": 4, "claim_id": "nearsite:90003", "home_key": "nope", "type": "human_pick", "payload": {"decision": "accept"}, "created_at": at(2)}]
     out = Rt.consume_inbox(rt, rows, lambda i, e: marks.__setitem__(i, e))
     assert out == {"applied": 2, "refused": 2}
     assert marks[1] is None and marks[2] is None and "can't send submitted" in marks[3] and "unknown home" in marks[4]
@@ -34,11 +34,11 @@ def test_slack_approvals_need_both_real_people(rt, claims, fx, cfg):
     rt.send("90003", {"type": "submit_pressed", "now": at(6)})
     W, L = cfg["approvals"]["people"]["william"]["slack_user"], cfg["approvals"]["people"]["lou"]["slack_user"]
     batch = {"batch_id": "b1", "claims": ["nearsite:90003"]}
-    rows = [{"batch_id": "b1", "person": "william", "action": "approve", "slack_user": W, "pressed_at": "1"},
-            {"batch_id": "b1", "person": "lou", "action": "approve", "slack_user": "UIMPOSTER", "pressed_at": "2"}]
+    rows = [{"batch_id": "b1", "person": "william", "action": "approve", "slack_user": W, "pressed_at": at(7)},
+            {"batch_id": "b1", "person": "lou", "action": "approve", "slack_user": "UIMPOSTER", "pressed_at": at(7)}]
     r = Rt.on_approvals(rt, batch, rows, cfg)
     assert r["approvals"] == {"william": "approved", "lou": "waiting"}
-    rows.append({"batch_id": "b1", "person": "lou", "action": "approve", "slack_user": L, "pressed_at": "3"})
+    rows.append({"batch_id": "b1", "person": "lou", "action": "approve", "slack_user": L, "pressed_at": at(8)})
     Rt.on_approvals(rt, batch, rows, cfg)
     assert rt.status("90003")["work"]["nearsite:90003:-:submit_claim:0"] == "held_switch_off"
 

@@ -19,6 +19,19 @@ from .runtime import Runtime, claim_key
 INBOX_TYPES = {"human_pick", "submit_pressed", "person_action"}
 
 
+def _when(v) -> str | None:
+    """The time a person acted (an ISO timestamp from the row), so a late-processed row is judged at the moment it
+    happened, not when the runtime got to it. Anything that isn't a timestamp is ignored (found 1 Dec 2026: rows
+    processed after a request's expiry were silently dropped because they were judged at the wall clock)."""
+    if not v:
+        return None
+    try:
+        t = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).isoformat()
+
+
 def from_inbox(row: dict) -> tuple[str, dict]:
     """One agent_inbox row -> (claim key, event). Refuses anything the map may not send."""
     t = row["type"]
@@ -28,6 +41,8 @@ def from_inbox(row: dict) -> tuple[str, dict]:
     if isinstance(p, str):
         p = json.loads(p)
     ev: dict = {"type": t, "by": row.get("created_by")}
+    if _when(row.get("created_at")):
+        ev["now"] = _when(row.get("created_at"))
     if t == "human_pick":
         if p.get("decision") not in ("accept", "decline"):
             raise ValueError("decision must be accept or decline")
@@ -58,9 +73,13 @@ def on_approvals(rt: Runtime, batch: dict, rows: list[dict], cfg: dict) -> dict:
     """batch: {"batch_id", "claims": [claim keys]}. Resumes each claim with the approval state.
     Only rows whose Slack id matches the configured approver count (approvals.from_rows)."""
     ap = A.from_rows(rows, batch["batch_id"], cfg)
+    times = [w for w in (_when(r.get("pressed_at")) for r in rows) if w]
+    ev = {"type": "approvals", "approvals": ap, "batch_id": batch["batch_id"]}
+    if times:
+        ev["now"] = max(times)
     out = {}
     for key in batch["claims"]:
-        out[key] = rt.send(key, {"type": "approvals", "approvals": ap, "batch_id": batch["batch_id"]})["stage"]
+        out[key] = rt.send(key, dict(ev))["stage"]
     return {"approvals": ap, "claims": out}
 
 
