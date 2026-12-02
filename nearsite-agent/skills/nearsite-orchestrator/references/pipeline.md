@@ -4,6 +4,9 @@
 new → sourcing → outreach → verifying → ready → submitted → won | lost.
 Allowed moves are in `lib/nearsite_core/state.py` (`CLAIM_MOVES`). A claim can step back (verifying → sourcing) when every home drops.
 
+## Search furnished homes (the switch on each claim)
+Off by default. Until a person turns it on in the map, a claim is on hold (`waiting_for_switch`) at whatever stage it is in: nothing is searched, no landlord is contacted, nothing is submitted. On, it runs to the approval step. Config `require_search_switch` (default true); table `claim_search_switch` (read-only for the agent). A switch that can't be read is off.
+
 ## Home statuses (chips in the map's claim panel)
 suggested → accepted | declined → messaged → answers_in → ok_to_call → called → verified → ready → submitted.
 Any step can go to `dropped` or `needs_person`. Allowed moves: `HOME_MOVES`.

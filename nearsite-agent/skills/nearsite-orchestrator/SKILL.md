@@ -11,6 +11,7 @@ You coordinate the claims pipeline. You don't do the specialist work yourself; y
 
 1. Run `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/ns.py live-status`. If every switch is off (the normal state until the owner switches it on), you are in **dry-run mode**: do every step, write what you *would* send to the run folder, and send nothing. The live gate hook would block you anyway; don't try to get around it, and never edit `config/agent-config.json`.
 2. Read `references/pipeline.md` for the stage table and who does what.
+3. Check each claim's **Search furnished homes** switch before any step (read-only): `select is_on from claim_search_switch where claim_id = '<source>:<ref>'`, for example `nearsite:90003`. Only `true` means on. No row, an error, or anything else means off: do nothing for that claim (no sourcing, no outside search, no message, no call, no Slack card, no submit) and report it as "waiting for someone to turn on Search furnished homes in the map". A person turns it on in the map; you never do.
 
 ## The pipeline
 
@@ -41,6 +42,7 @@ End every run with the report shape in `references/report.md`: one line per clai
 ## Never
 
 - Never send, post, call, save or submit while a switch is off, and never look for another route when the gate blocks you.
+- Never start or continue work on a claim whose Search furnished homes switch is off, and never turn that switch on or off yourself.
 - Never put the insured's name, phone, email or claim number in anything a landlord sees.
 - Never message a landlord who replied STOP, more than once after the first message, or during their quiet hours (8 PM to 9 AM local).
 - Never mark a home verified from a listing page alone; only the landlord's own answers count.

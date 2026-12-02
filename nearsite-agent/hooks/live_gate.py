@@ -12,6 +12,7 @@ consumed when the call is allowed.
 Some things are blocked whatever the switches say:
   - the agent changing its own config, this hook, or the tickets folder
   - the agent writing approvals rows (only the Slack button handler may)
+  - the agent turning a claim's "Search furnished homes" switch on or off (a person does, in the map)
   - pressing Send in a listing site's in-app messenger (a person presses Send)
 
 Every decision is appended to ~/.nearsite-agent/audit.jsonl.
@@ -37,6 +38,10 @@ AUDIT = Path(os.environ.get("NEARSITE_AGENT_AUDIT") or Path.home() / ".nearsite-
 READ_VERBS = re.compile(r"(^|[_\-.])(get|list|search|read|query|fetch|find|describe|explore|count|aggregate|validate|whoami|lookup)([_\-.]|$)", re.I)
 PROTECTED_PATHS = re.compile(r"agent-config\.json|live_gate\.py|hooks\.json|\.nearsite-agent[/\\]tickets", re.I)
 WRITE_SHELL = re.compile(r"(>|\btee\b|\bsed\s+-i|\bmv\b|\bcp\b|\brm\b|\bchmod\b|\btruncate\b|open\([^)]*['\"][wa]|write_text|json\.dump|\bperl\s+-p?i)", re.I)
+# The map's search switch: its table, and the function that sets it (a SELECT of that function is a write).
+SWITCH_TABLE = re.compile(r"claim_search_switch", re.I)
+SWITCH_SET = re.compile(r"map_search_switch_set", re.I)
+SWITCH_REASON = "a person turns Search furnished homes on or off in the map, never the agent"
 SQL_WRITE = re.compile(r"\b(insert|update|delete|upsert|merge|alter|drop|create|truncate|grant|revoke|comment\s+on|call|do)\b", re.I)
 SUBMIT_TEXT = re.compile(r"\b(submit|send proposal|create proposal)\b", re.I)
 ADD_PROP_TEXT = re.compile(r"\b(add property|save property|create property|publish property|list property)\b", re.I)
@@ -82,6 +87,8 @@ def classify(tool: str, inp: dict) -> dict:
             return {"kind": "block", "reason": "the agent may not change its own live switches, gate hook or tickets"}
         if re.search(r"NEARSITE_AGENT_LIVE\s*=", cmd) and not re.search(r"echo\s+\$?NEARSITE_AGENT_LIVE", cmd):
             return {"kind": "block", "reason": "the live environment switch is set by a person when starting Claude Code, not by the agent"}
+        if SWITCH_SET.search(cmd) or (SWITCH_TABLE.search(cmd) and (NET_WRITE.search(cmd) or SQL_WRITE.search(cmd))):
+            return {"kind": "block", "reason": SWITCH_REASON}
         if NET_CLIENT.search(cmd):
             for rx, sw in HOSTS:
                 if rx.search(cmd) and (NET_WRITE.search(cmd) or sw in ("slack_posts", "quo_texts", "email_send")):
@@ -129,6 +136,8 @@ def classify(tool: str, inp: dict) -> dict:
             body = re.sub(r"--.*?$|/\*.*?\*/", " ", sql, flags=re.S | re.M)
             if re.search(r"submission_approvals|agent_approvals", body, re.I) and SQL_WRITE.search(body):
                 return {"kind": "block", "reason": "approvals are written only by the Slack button handler"}
+            if SWITCH_SET.search(body) or (SWITCH_TABLE.search(body) and SQL_WRITE.search(body)):
+                return {"kind": "block", "reason": SWITCH_REASON}
             if SQL_WRITE.search(body):
                 return {"kind": "gate", "switch": "supabase_writes", "reason": "Supabase write SQL"}
             return {"kind": "allow", "reason": "Supabase read SQL"}

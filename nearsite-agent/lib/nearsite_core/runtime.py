@@ -13,6 +13,8 @@
   crash and replay can never send, call or submit twice. Work whose live switch is off is held.
 - The checkpointer (SQLite locally, Postgres on Supabase in production) keeps every claim's state
   and full history; `timeline()` and `explain()` read it back.
+- The search switch (search_switch.py) is read from the map's table every time a claim is started or
+  resumed. While it is off the claim reads `waiting_for_switch` and no work is handed to any agent.
 
 Each claim's thread is resumed by one caller at a time (`ClaimLocks`; a Postgres advisory lock in
 production), so concurrent webhooks can't fork a claim's history.
@@ -30,7 +32,7 @@ from typing import Any, Callable, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from . import checker, config as CFG, graph as G, harness as H, messages, pricing
+from . import checker, config as CFG, graph as G, harness as H, messages, pricing, search_switch as SW
 
 LOG_KEEP = 300  # recent events kept in state; the checkpoint history keeps everything
 OUTWARD = {"send_outreach", "send_follow_up", "place_call", "submit_claim"}
@@ -170,10 +172,13 @@ def build(checkpointer, outbox: Outbox, dispatcher: AgentQueue | None = None, cf
 
     def dispatch(state: ClaimState):
         work, out_log = dict(state["work"]), []
+        searching = SW.is_on(state["c"], _cfg())
         for wid, w in work.items():
             if w["status"] != "queued":
                 continue
-            if w.get("switch") and not CFG.is_live(w["switch"], _cfg(), env):
+            if not searching:
+                w = {**w, "status": "held_switch_off", "held_by": SW.HELD_BY}   # the search switch is off: nothing is handed out
+            elif w.get("switch") and not CFG.is_live(w["switch"], _cfg(), env):
                 w = {**w, "status": "held_switch_off"}   # switch went off since it was queued
             else:
                 key = idempotency_key(w)
@@ -190,7 +195,7 @@ def build(checkpointer, outbox: Outbox, dispatcher: AgentQueue | None = None, cf
     def wait(state: ClaimState):
         c = state["c"]
         payload = {
-            "claim": state["claim_id"], "stage": c["stage"], "waiting_on": c.get("waiting_on"),
+            "claim": state["claim_id"], "stage": c["stage"], "waiting_on": c.get("waiting_on"), "hold": c.get("hold"),
             "homes": {k: {"status": h["status"], "waiting_on": h.get("waiting_on")} for k, h in c["homes"].items()
                       if h["status"] not in H.TERMINAL_HOME},
             "held": [w["id"] for w in state["work"].values() if w["status"] in ("held_switch_off", "blocked_by_checker")],
@@ -203,7 +208,10 @@ def build(checkpointer, outbox: Outbox, dispatcher: AgentQueue | None = None, cf
         st = {"claims": {state["claim_id"]: json.loads(json.dumps(state["c"]))}, "work": {}}
         now = datetime.fromisoformat(event["now"]) if event.get("now") else datetime.now(timezone.utc)
         if event["type"] != "tick":
-            H.apply_event(st, {**event, "claim": state["claim_id"]}, now)
+            H.apply_event(st, {**{k: v for k, v in event.items() if k != SW.FACT}, "claim": state["claim_id"]}, now)
+        if SW.FACT in event:
+            # What the map's table said when this claim was resumed. Applied last, so it has the last word.
+            SW.remember(st["claims"][state["claim_id"]], event[SW.FACT])
         return st["claims"][state["claim_id"]]
 
     g = StateGraph(ClaimState)
@@ -246,6 +254,7 @@ def projection(v: dict, cfg: dict | None = None) -> dict:
         return messages.in_app_draft(c["claim"], {**h["home"], **h["facts"]}, cfg)
 
     return {"stage": c["stage"], "label": G.CLAIM_NODES[c["stage"]].label, "waiting_on": c.get("waiting_on"),
+            "hold": c.get("hold"),
             "homes": {k: {"status": h["status"], "label": G.HOME_NODES[h["status"]].label, "waiting_on": h.get("waiting_on"),
                           "draft": draft(h)}
                       for k, h in c["homes"].items()},
@@ -255,9 +264,12 @@ def projection(v: dict, cfg: dict | None = None) -> dict:
 
 class Runtime:
     def __init__(self, app, locks: ClaimLocks | None = None, project: Callable[[str, dict], None] | None = None,
-                 cfg: dict | None = None):
+                 cfg: dict | None = None, switches: SW.Reader | None = None):
+        """`switches` reads the map's search switches (search_switch.pg_reader / rest_reader). Without it a
+        claim's switch changes only through a `search_switch` event (local runs and tests)."""
         self.app, self.locks, self.project = app, locks or ClaimLocks(), project
         self._cfg_override = cfg
+        self.switches = switches
 
     @property
     def cfg(self) -> dict:
@@ -266,6 +278,12 @@ class Runtime:
     @staticmethod
     def config(claim_id: str) -> dict:
         return {"configurable": {"thread_id": claim_key(claim_id)}, "recursion_limit": 50}
+
+    def _switch(self, keys: list[str]) -> dict[str, dict]:
+        """The search switch of each claim, read now. {} when there is no reader or the switch isn't required."""
+        if self.switches is None or not SW.required(self.cfg):
+            return {}
+        return SW.read(self.switches, keys)
 
     def _projected(self, key: str) -> dict:
         st = self.status(key)
@@ -280,11 +298,14 @@ class Runtime:
             if self.app.get_state(self.config(cid)).values:
                 return self.status(cid)  # already running: starting twice is a no-op
             c = {"claim": claim_record, "stage": "new", "facts": {}, "homes": {}, "history": [], "created_at": now.isoformat()}
+            if cid in (sw := self._switch([cid])):
+                SW.remember(c, sw[cid])   # a claim a person already turned on starts searching straight away
             self.app.invoke({"claim_id": cid, "c": c, "work": {}, "now": now.isoformat(), "log": []}, self.config(cid))
             return self._projected(cid)
 
     def send(self, claim_id: str, event: dict) -> dict:
-        """Resume one claim with one event. Events for a finished claim are ignored."""
+        """Resume one claim with one event. Events for a finished claim are ignored.
+        The claim's search switch is read first, so a switch a person just turned off holds this resume's work."""
         cid = claim_key(claim_id)
         with self.locks.hold(cid):
             snap = self.app.get_state(self.config(cid))
@@ -292,11 +313,14 @@ class Runtime:
                 raise KeyError(f"unknown claim {cid}")
             if not snap.next:
                 return self.status(cid)
+            if cid in (sw := self._switch([cid])):
+                event = {**event, SW.FACT: sw[cid]}
             self.app.invoke(Command(resume=event), self.config(cid))
             return self._projected(cid)
 
     def sweep(self, claim_ids: list[str], now: datetime | None = None) -> dict:
-        """Scheduled: lets time-based moves happen (follow-ups, expiry) with no outside event."""
+        """Scheduled: lets time-based moves happen (follow-ups, expiry) with no outside event. It is also how a
+        claim a person has just turned on starts: each claim's switch is read as the sweep reaches it."""
         now = now or datetime.now(timezone.utc)
         return {str(cid): self.send(cid, {"type": "tick", "now": now.isoformat()})["stage"] for cid in claim_ids}
 
@@ -306,12 +330,12 @@ class Runtime:
         v = snap.values
         intr = [i.value for t in (snap.tasks or ()) for i in (t.interrupts or ())]
         return {"claim": claim_id, "stage": v["c"]["stage"], "paused": bool(snap.next), "waiting_for": intr[0] if intr else None,
-                "work": {k: w["status"] for k, w in v.get("work", {}).items()}}
+                "hold": v["c"].get("hold"), "work": {k: w["status"] for k, w in v.get("work", {}).items()}}
 
     def explain(self, claim_id: str) -> dict:
         v = self.app.get_state(self.config(claim_id)).values
         c = v["c"]
-        return {"claim": claim_id, "stage": c["stage"], "waiting_on": c.get("waiting_on"),
+        return {"claim": claim_id, "stage": c["stage"], "waiting_on": c.get("waiting_on"), "hold": c.get("hold"),
                 "path": [f"{e['from']} -> {e['to']} ({e['why']})" for e in c.get("history", [])],
                 "homes": {k: {"status": h["status"], "waiting_on": h.get("waiting_on"),
                               "path": [f"{e['from']} -> {e['to']} ({e['why']})" for e in h.get("history", [])]}
@@ -328,7 +352,8 @@ class Runtime:
         return list(reversed(out))
 
 
-def local(path: str, cfg: dict | None = None, env: dict | None = None, dispatcher: AgentQueue | None = None) -> tuple[Runtime, Outbox, AgentQueue]:
+def local(path: str, cfg: dict | None = None, env: dict | None = None, dispatcher: AgentQueue | None = None,
+          switches: SW.Reader | None = None) -> tuple[Runtime, Outbox, AgentQueue]:
     """Durable local runtime on one SQLite file (checkpoints + outbox)."""
     from langgraph.checkpoint.sqlite import SqliteSaver
     # The checkpointer and the outbox each get their own connection: SqliteSaver manages its own
@@ -339,7 +364,7 @@ def local(path: str, cfg: dict | None = None, env: dict | None = None, dispatche
     saver.setup()
     ob = Outbox(conn=sqlite3.connect(path, check_same_thread=False, timeout=30))
     dq = dispatcher or AgentQueue()
-    return Runtime(build(saver, ob, dq, cfg, env), cfg=cfg), ob, dq
+    return Runtime(build(saver, ob, dq, cfg, env), cfg=cfg, switches=switches), ob, dq
 
 
 def postgres(conn_string: str, cfg: dict | None = None, env: dict | None = None, dispatcher: AgentQueue | None = None):
@@ -366,4 +391,8 @@ def postgres(conn_string: str, cfg: dict | None = None, env: dict | None = None,
     side.commit()
     dq = dispatcher or AgentQueue()
     lock_conn = psycopg.connect(conn_string, autocommit=True)
-    return Runtime(build(saver, Outbox(pg=side), dq, cfg, env), ClaimLocks(pg=lock_conn), cfg=cfg), Outbox(pg=side), dq
+    # The map's search switches, read on their own connection (autocommit: a failed read can't poison a later
+    # one). Reading needs no switch; if the table isn't there yet, every claim reads as off and waits.
+    read_conn = psycopg.connect(conn_string, autocommit=True)
+    return (Runtime(build(saver, Outbox(pg=side), dq, cfg, env), ClaimLocks(pg=lock_conn), cfg=cfg, switches=SW.pg_reader(read_conn)),
+            Outbox(pg=side), dq)
