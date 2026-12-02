@@ -57,6 +57,15 @@ def test_readiness_orders_by_how_soon_it_can_go_out():
     assert ready == 100 and check == 70 and outside == 40 and stuck == 15
 
 
+def test_readiness_counts_any_way_to_reach_an_outside_host():
+    # A number alone is a contact path, whatever the source called it; so is the listing page alone.
+    for key in ("landlord_phone", "listing_phone", "found_phone", "host_phone"):
+        assert R.readiness_score(home(source="zillow", **{key: "+15550100001"}))[0] == 40.0, key
+    assert R.readiness_score(home(source="zillow", has_phone=True))[0] == 40.0
+    assert R.readiness_score(home(source="furnished_finder", url="https://example.invalid/2"))[0] == 40.0
+    assert R.readiness_score(home(source="zillow"))[0] == 15.0
+
+
 def test_availability_against_move_in():
     assert R.availability_score(CLAIM, home())[0] == 100
     assert R.availability_score(CLAIM, home(availability="Available Soon", next_availability="2026-12-01"))[0] == 100

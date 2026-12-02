@@ -93,6 +93,9 @@ def size_score(need_beds, need_baths, beds, baths) -> tuple[float, bool, bool]:
     return max(0.0, min(100.0, pts)), smaller, beds is None
 
 
+_CONTACT_KEYS = ("landlord_phone", "listing_phone", "found_phone", "host_phone", "has_phone", "listing_url", "url")
+
+
 def readiness_score(home: dict) -> tuple[float, str]:
     """How soon the home can go out. Our own home with availability checked and rent known: 100 (minutes).
     Our own home that still needs a check: 70 (hours). Outside listing we can reach: 40 (a landlord reply,
@@ -103,7 +106,9 @@ def readiness_score(home: dict) -> tuple[float, str]:
     rent_known = home.get("owner_monthly") is not None or home.get("monthly_rate") is not None
     if src in ("internal", "property_db", "ours"):
         return (100.0, "ready to send") if verified and rent_known else (70.0, "needs a quick check before sending")
-    if home.get("host_phone") or home.get("has_phone") or home.get("listing_url") or home.get("url"):
+    # Any way to reach the host counts: a number (landlord_phone is the engine's own field; the others are what
+    # listing sources and lookups call it) or the listing page itself.
+    if any(home.get(k) for k in _CONTACT_KEYS):
         return 40.0, "outside listing: needs the landlord's answer"
     return 15.0, "outside listing: no way to reach the host yet"
 
