@@ -684,7 +684,7 @@ Known limits: *Add to claim* and the agent work on the Claim Process Board, so t
 
 ## 🤖 Nearsite claims agent (switched off)
 
-`nearsite-agent/` holds the claims agent: it picks up Nearsite and other claims, ranks our own homes first (outside homes only when ours fall short), drafts landlord messages, verifies by text and call, runs every option through a checker, and submits to Nearsite only after William and Lou both approve in Slack. A LangGraph harness keeps each claim and home on a graph and resumes on events.
+`nearsite-agent/` holds the claims agent: it picks up Nearsite and other claims, ranks our own homes first (outside homes only when ours fall short), drafts landlord messages, verifies by text and call, runs every option through a checker, and submits to Nearsite only after William approves in Slack (who approves is the agent's config, `approvals.nearsite_required`). A LangGraph harness keeps each claim and home on a graph and resumes on events.
 
 **Nothing in it can act yet.** Every outward step (Quo texts and calls, Slack posts, Nearsite saves, emails, Monday and Supabase writes) needs `live.master`, its own switch and `NEARSITE_AGENT_LIVE=1`, and all of them are off. The committed config holds example pricing and placeholder people; the real values live in a private overlay, never in this repo, and the checker refuses every outward step without it. Its migrations are written but not applied. See [`nearsite-agent/README.md`](nearsite-agent/README.md).
 

@@ -43,11 +43,13 @@ test("outreach takes the agent's channels and STOP; nothing else", async () => {
   await assert.rejects(db.query(`insert into landlord_outreach (channel, status) values ('sona_text','whatever')`));
 });
 
-test("approvals: only William and Lou, only approve / hold / reject", async () => {
+test("approvals: person is a config key (no names fixed in the table), only approve / hold / reject", async () => {
   const db = await fresh();
-  await assert.rejects(db.query(`insert into agent_approvals (batch_id, person, action, slack_user) values ('b','nobody','approve','U1')`));
-  await assert.rejects(db.query(`insert into agent_approvals (batch_id, person, action, slack_user) values ('b','lou','submit','U1')`));
-  await db.query(`insert into agent_approvals (batch_id, person, action, slack_user) values ('b','lou','approve','U00000000B2')`);
+  await db.query(`insert into agent_approvals (batch_id, person, action, slack_user) values ('b','william','approve','U00000000A1')`);
+  await assert.rejects(db.query(`insert into agent_approvals (batch_id, person, action, slack_user) values ('b','william','submit','U00000000A1')`));
+  for (const bad of ["", "William", "william; drop table x", "1william", "a".repeat(33)]) {
+    await assert.rejects(db.query(`insert into agent_approvals (batch_id, person, action, slack_user) values ('b',$1,'approve','U1')`, [bad]), bad);
+  }
 });
 
 test("row level security is on for every new table", async () => {
