@@ -5,6 +5,7 @@
 //   commsLines       the claim's comms log as display lines, newest last
 //   sendAllBatch     the one-tap Send all batch for listings with no number (Furnished Finder and Zillow only)
 //   approvalState    every approver in APPROVERS (William) says yes to every claim; submit unlocks only then
+import { listingBrand, type Brand } from "./brand.ts";
 
 export type CommsChannel = "quo_text" | "sona_call" | "site_message" | "lookup" | "note" | "approval" | "submit" | "system";
 
@@ -36,7 +37,8 @@ export interface CockpitHome {
 }
 
 export type StepPhase = "done" | "now" | "later";
-export interface Step { key: string; label: string; phase: StepPhase }
+/** `brand`: the step runs on that company's service, so the ladder shows its logo beside the words. */
+export interface Step { key: string; label: string; phase: StepPhase; brand?: Brand }
 
 const RANK: Partial<Record<HomeStatus, number>> = {
   accepted: 0, site_message: 0, messaged: 1, answers_in: 1, ok_to_call: 2, called: 3, verified: 4, ready: 4, submitted: 4,
@@ -56,9 +58,10 @@ export function contactSteps(h: CockpitHome): Step[] {
   } else if (h.lookupDone) {
     steps.push({ key: "lookup", label: "Number found for the owner", phase: "done" });
   }
-  if (!h.siteMessageSent) steps.push({ key: "text", label: "Text from the Nova Havens line", phase: first });
+  // Texts and calls go out from William's Quo line (the owner's call, 2 Dec 2026).
+  if (!h.siteMessageSent) steps.push({ key: "text", label: "Text from William's line", phase: first, brand: "quo" });
   steps.push({ key: "reply", label: "Landlord replies with a number", phase: at(1) });
-  steps.push({ key: "call", label: "Sona calls and confirms", phase: r >= 4 ? "done" : r >= 2 ? "now" : "later" });
+  steps.push({ key: "call", label: "Sona calls and confirms", phase: r >= 4 ? "done" : r >= 2 ? "now" : "later", brand: "quo" });
   return steps;
 }
 
@@ -79,8 +82,21 @@ const BADGE: Record<HomeStatus, { label: string; tone: "ok" | "amber" | "info" |
 };
 export const statusBadge = (s: HomeStatus) => BADGE[s] ?? { label: s, tone: "muted" as const };
 
-/** The comms log, oldest first, one line each. Bodies are cut at 400 characters for the panel. */
-export function commsLines(rows: CommsRow[], homeTitles: Record<string, string> = {}) {
+/**
+ * The logo a comms line carries: Quo for its texts and for Sona's calls, the listing site for a site message
+ * when the line's home is known and came from one. Null for everything else (notes, lookups, approvals).
+ */
+export function commsBrand(row: Pick<CommsRow, "channel" | "homeKey">, homeSources: Record<string, string> = {}): Brand | null {
+  if (row.channel === "quo_text" || row.channel === "sona_call") return "quo";
+  if (row.channel === "site_message" && row.homeKey) return listingBrand(homeSources[row.homeKey]);
+  return null;
+}
+
+/**
+ * The comms log, oldest first, one line each. Bodies are cut at 400 characters for the panel.
+ * `homeSources` (home key → where the home came from) lets a site message show its listing site's logo.
+ */
+export function commsLines(rows: CommsRow[], homeTitles: Record<string, string> = {}, homeSources: Record<string, string> = {}) {
   return [...rows]
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
     .map((r) => ({
@@ -88,6 +104,7 @@ export function commsLines(rows: CommsRow[], homeTitles: Record<string, string> 
       who: r.actor === "landlord" && r.homeKey ? `${homeTitles[r.homeKey] ?? "Landlord"} landlord` : r.actor === "agent" ? "Agent" : r.actor,
       incoming: r.direction === "in",
       text: r.body ? (r.body.length > 400 ? r.body.slice(0, 399) + "…" : r.body) : null,
+      brand: commsBrand(r, homeSources),
     }));
 }
 

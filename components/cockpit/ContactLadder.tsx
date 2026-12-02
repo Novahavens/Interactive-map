@@ -1,3 +1,4 @@
+import BrandLogo from "@/components/BrandLogo";
 import { contactSteps, statusBadge, type CockpitHome } from "@/lib/cockpit";
 import { cn } from "@/lib/utils";
 
@@ -15,7 +16,7 @@ export function HomeBadge({ home }: { home: CockpitHome }) {
   return <span className={cn("inline-flex h-5 items-center rounded-full border px-2 text-[11.5px] font-medium", TONE[b.tone])}>{b.label}</span>;
 }
 
-/** Text first, call after a reply with a number. "Now" is what the home is waiting on. */
+/** Text first, call after a reply with a number. "Now" is what the home is waiting on. A step that runs on Quo shows its logo. */
 export default function ContactLadder({ home, className }: { home: CockpitHome; className?: string }) {
   const steps = contactSteps(home);
   return (
@@ -28,6 +29,7 @@ export default function ContactLadder({ home, className }: { home: CockpitHome; 
             s.phase === "done" ? "border-ok-line bg-ok-bg text-ok-ink" : s.phase === "now" ? "border-ink bg-ink text-bg" : "border-line2 bg-surface text-muted",
           )}>{s.phase === "done" ? "✓" : i + 1}</span>
           <span className="min-w-0">{s.label}<span className="sr-only">{s.phase === "done" ? " (done)" : s.phase === "now" ? " (waiting on this)" : " (not yet)"}</span></span>
+          {s.brand && <BrandLogo brand={s.brand} className={cn(s.phase === "later" && "opacity-60")} />}
         </li>
       ))}
     </ol>

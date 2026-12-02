@@ -10,6 +10,7 @@ import type { ActiveClaim, ActiveClaimsResponse, ApiError, NearsiteClaim } from 
 import { NO_FEATURES } from "@/lib/feature-keys";
 import { NAME_KEY, SCOPE_KEY, filterByScope, firstName, initialScope, showingLine, tidyName, type ClaimsScope } from "@/lib/mine";
 import { cn, dateShort, num } from "@/lib/utils";
+import BrandLogo from "./BrandLogo";
 import NearsiteList, { useNearsiteClaims } from "./NearsiteList";
 import { featuresOn } from "./property/health";
 import { readReporterName } from "./property/ReportBadLink";
@@ -75,7 +76,7 @@ const store = {
  *
  * Housing-agent features, each behind its own flag (GET /api/health); with both off the drawer is as before:
  *  - `mine`: a Mine | All control, filtering by the name remembered on this device against the account manager.
- *  - `nearsite`: tabs Claims | Nearsite; the Nearsite tab lists the open Nearsite claims (NearsiteList).
+ *  - `nearsite`: tabs Claims | Nearsite (its logo); the Nearsite tab lists the open Nearsite claims (NearsiteList).
  */
 export default function ActiveClaimsDrawer({ open, onOpenChange, selectedId, onSelect, onCount, onSelectNearsite, refreshKey }: Props) {
   const [claims, setClaims] = useState<ActiveClaim[] | null>(null);
@@ -431,7 +432,8 @@ export default function ActiveClaimsDrawer({ open, onOpenChange, selectedId, onS
                 Claims {claims && <span className={TAB_COUNT}>{claims.length}</span>}
               </TabsTrigger>
               <TabsTrigger value="nearsite" className={TAB_TRIGGER}>
-                Nearsite {nearsite.claims && <span className={TAB_COUNT}>{nearsite.claims.length}</span>}
+                {/* Nearsite's own logo is the tab's label; the tab is still called "Nearsite". */}
+                <BrandLogo brand="nearsite" size={18} /> {nearsite.claims && <span className={TAB_COUNT}>{nearsite.claims.length}</span>}
               </TabsTrigger>
             </TabsList>
             {toolbar}

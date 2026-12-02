@@ -1,5 +1,6 @@
 import type { ClaimOption, OutsideHome, Pin, PropertyDetail } from "./types";
 import { BAD_LINK } from "./types";
+import { listingBrand, type Brand } from "./brand";
 import { hasPin, strengthLabel, stretchText } from "./result-sort";
 import { dayMonth } from "./utils";
 
@@ -15,6 +16,8 @@ export interface Chip {
   /** Ink text in a thin outline (the source of an outside listing). */
   line?: boolean;
   title?: string;
+  /** The company the chip names: its logo is drawn in place of the label, and the label stays what a screen reader hears. */
+  brand?: Brand;
 }
 
 export interface ChipSource {
@@ -122,7 +125,7 @@ export const NO_MAP_LOCATION = "This listing has no map location";
 export function outsideChips(home: OutsideHome, opts: { score?: number | null; stretch?: { by: number | null } | null } = {}): Chip[] {
   const chips: Chip[] = [];
   if (typeof opts.score === "number" && Number.isFinite(opts.score)) chips.push(scoreChip(opts.score));
-  chips.push({ key: "source", label: sourceLabel(home.source), tone: "muted", line: true, title: "Not in our database yet" });
+  chips.push({ key: "source", label: sourceLabel(home.source), tone: "muted", line: true, title: "Not in our database yet", brand: listingBrand(home.source) ?? undefined });
   if (home.onClaim) chips.push({ key: "on-claim", label: "On this claim", tone: "ok" });
   if (home.isNew) chips.push({ key: "new", label: "New", tone: "info", title: "New since the last search" });
   if (!hasPin(home)) chips.push({ key: "location", label: "List only", tone: "muted", title: NO_MAP_LOCATION });

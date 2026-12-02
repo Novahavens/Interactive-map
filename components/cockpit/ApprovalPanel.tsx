@@ -1,3 +1,4 @@
+import { BrandLabel } from "@/components/BrandLogo";
 import { approvalState, submitRoute, type CockpitResponse } from "@/lib/cockpit";
 import { cn } from "@/lib/utils";
 
@@ -10,9 +11,12 @@ export default function ApprovalPanel({ data, className }: { data: CockpitRespon
   const ready = data.homes.filter((h) => h.status === "ready").length;
   return (
     <div className={cn("flex flex-col gap-2 rounded-lg border border-line bg-surface p-3", className)} data-approval={a.allApproved ? "approved" : "waiting"}>
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <span className="nh-eyebrow">Approve and submit</span>
-        <span className="text-[12px] text-muted">{submitRoute(data.source ?? "")}</span>
+        {/* "Nearsite proposal" shows Nearsite's logo in place of the name. */}
+        <span className="inline-flex items-center gap-1 text-[12px] text-muted" data-submit-route="">
+          <BrandLabel text={submitRoute(data.source ?? "")} size={16} />
+        </span>
       </div>
       <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
         {a.rows.map((r) => (

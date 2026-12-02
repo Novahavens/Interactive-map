@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import BrandLogo from "@/components/BrandLogo";
 import { COCKPIT_OFF, type CockpitHome, type CockpitResponse } from "@/lib/cockpit";
 import { cn } from "@/lib/utils";
 import ApprovalPanel from "./ApprovalPanel";
@@ -8,7 +9,8 @@ import CommsLog from "./CommsLog";
 import ContactLadder, { HomeBadge } from "./ContactLadder";
 import SendAll from "./SendAll";
 
-const SOURCE = { internal: "Our home", furnished_finder: "Furnished Finder", zillow: "Zillow", other: "Outside" } as const;
+/** The words under a home that is not from a listing site. Zillow and Furnished Finder homes show the site's logo instead. */
+const SOURCE = { internal: "Our home", other: "Outside" } as const;
 
 /**
  * The hands-off cockpit for one claim: homes the agent assigned, where each landlord is on the contact ladder,
@@ -51,6 +53,7 @@ export default function ClaimCockpit({ claimId, initial, className }: { claimId:
   const data = loaded.claimId === claimId ? loaded.data : COCKPIT_OFF;
   if (!data.enabled || !data.found) return null;
   const titles = Object.fromEntries(data.homes.map((h) => [h.homeKey, h.title]));
+  const sources = Object.fromEntries(data.homes.map((h) => [h.homeKey, h.source]));
   const selected: CockpitHome | undefined = data.homes.find((h) => h.homeKey === pick) ?? data.homes[0];
 
   return (
@@ -77,7 +80,7 @@ export default function ClaimCockpit({ claimId, initial, className }: { claimId:
                                       selected?.homeKey === h.homeKey ? "border-ink bg-surface" : "border-line bg-surface hover:bg-surface-muted")}>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-medium">{h.title}</span>
-                    <span className="block text-[11.5px] text-muted">{SOURCE[h.source]}</span>
+                    <span className="block text-[11.5px] text-muted">{h.source === "internal" || h.source === "other" ? SOURCE[h.source] : <BrandLogo brand={h.source} />}</span>
                   </span>
                   <HomeBadge home={h} />
                 </button>
@@ -88,7 +91,7 @@ export default function ClaimCockpit({ claimId, initial, className }: { claimId:
           <SendAll key={claimId} claimId={claimId} homes={data.homes} onSent={load} />
         </>
       ) : (
-        <CommsLog rows={data.comms} homeTitles={titles} />
+        <CommsLog rows={data.comms} homeTitles={titles} homeSources={sources} />
       )}
       <ApprovalPanel data={data} />
     </section>

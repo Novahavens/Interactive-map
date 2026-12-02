@@ -3,7 +3,9 @@
 import { useState } from "react";
 import { Bath, BedDouble, Check, DollarSign, ExternalLink, PawPrint, X } from "lucide-react";
 import type { AddOutsideResponse, OutsideHome, SubmitStatus as SubmitStatusRow } from "@/lib/types";
+import { listingBrand } from "@/lib/brand";
 import { submitDate } from "@/lib/submit-status";
+import BrandLogo from "./BrandLogo";
 import { LinkChip, Section, Tile } from "./property/parts";
 import OutsideFooter from "./property/OutsideFooter";
 import LandlordReplyBox, { ReplyNote, type ReplyResult } from "./property/LandlordReplyBox";
@@ -30,11 +32,6 @@ interface Props {
   /** Slot: extra sections between "Listing" and "Notes & links" (contacts, find phone…). */
   children?: React.ReactNode;
 }
-
-const SOURCE: Record<string, { letter: string; name: string }> = {
-  zillow: { letter: "Z", name: "Zillow" },
-  furnished_finder: { letter: "F", name: "Furnished Finder" },
-};
 
 const EXCLUDED: Record<string, string> = {
   rent: "the rent is above the limit",
@@ -84,7 +81,8 @@ export default function OutsidePanel({ home, claim, onAdded, onClose, canAdd, sc
   // The landlord-reply result outlives the box: the list reloads after a save and the box goes away.
   const [replyNote, setReplyNote] = useState<ReplyResult | null>(null);
   const [photoBroken, setPhotoBroken] = useState(false);
-  const source = SOURCE[home.source] ?? null;
+  // Zillow or Furnished Finder: the site's logo stands for its name ("From", then the logo). Null for any other site.
+  const source = listingBrand(home.source);
   const url = safeUrl(home.url);
   const photo = photoBroken ? null : safeUrl(home.photo);
   const area = home.precision === "area";
@@ -111,18 +109,18 @@ export default function OutsidePanel({ home, claim, onAdded, onClose, canAdd, sc
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span
-                className="inline-flex h-5 items-center gap-1.5 rounded border border-line2 px-1.5 text-[11px] font-medium"
+                className="inline-flex h-5 items-center gap-1 rounded border border-line2 px-1.5 text-[11px] font-medium"
                 title="Found on a listing site. Not in our database yet."
+                data-outside-source={source ?? ""}
               >
-                {source && (
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex h-3.5 w-3.5 flex-none items-center justify-center rounded-[3px] bg-ink font-mono text-[9px] font-bold leading-none text-surface"
-                  >
-                    {source.letter}
-                  </span>
+                {source ? (
+                  <>
+                    From
+                    <BrandLogo brand={source} />
+                  </>
+                ) : (
+                  "Outside listing"
                 )}
-                {source ? `From ${source.name}` : "Outside listing"}
               </span>
               {home.distanceMiles != null && (
                 <span className="text-[13px] text-muted">
@@ -262,7 +260,16 @@ export default function OutsidePanel({ home, claim, onAdded, onClose, canAdd, sc
               <LinkChip
                 href={url}
                 icon={<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />}
-                label={source ? `Open on ${source.name}` : "Open the listing"}
+                label={
+                  source ? (
+                    <>
+                      Open on
+                      <BrandLogo brand={source} />
+                    </>
+                  ) : (
+                    "Open the listing"
+                  )
+                }
               />
             )}
             {home.propertyItemId && (

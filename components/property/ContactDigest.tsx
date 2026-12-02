@@ -5,6 +5,7 @@ import { ChevronDown, MessageSquare, Phone, PhoneMissed } from "lucide-react";
 import { callLength, type ContactDigest as Digest, type ContactResponse, type LastCall } from "@/lib/contact";
 import { readHealth } from "./health";
 import { dayMonth } from "@/lib/utils";
+import BrandLogo from "@/components/BrandLogo";
 
 type State = { kind: "closed" } | { kind: "loading" } | { kind: "done"; res: ContactResponse } | { kind: "error" };
 
@@ -129,7 +130,8 @@ export default function ContactDigest({ propertyId }: { propertyId: string }) {
       <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-2 px-2.5 text-[11px] font-medium uppercase tracking-wide text-muted">
         <span className="inline-flex items-center gap-1.5">
           <Phone className="h-3 w-3" aria-hidden="true" />
-          Contact history · Quo
+          Contact history ·
+          <BrandLogo brand="quo" />
         </span>
         <ChevronDown className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
       </summary>

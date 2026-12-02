@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { APPROVERS, approvalState, commsLines, contactSteps, sendAllBatch, statusBadge, submitRoute, toCockpitResponse, SEND_ALL_MAX, type CockpitHome } from "../../lib/cockpit.ts";
+import { APPROVERS, approvalState, commsBrand, commsLines, contactSteps, sendAllBatch, statusBadge, submitRoute, toCockpitResponse, SEND_ALL_MAX, type CockpitHome } from "../../lib/cockpit.ts";
 import { parseFeatures } from "../../lib/feature-keys.ts";
 
 const home = (o: Partial<CockpitHome> = {}): CockpitHome => ({
@@ -29,6 +29,17 @@ test("contact ladder: site message, then the reply with a number, then the call"
   assert.deepEqual(phases(home({ status: "ok_to_call", hasPhone: true })), ["text:done", "reply:done", "call:now"]);
   assert.deepEqual(phases(home({ status: "verified", hasPhone: true })), ["text:done", "reply:done", "call:done"]);
   assert.equal(statusBadge("ok_to_call").label, "Replied with number");
+});
+
+test("contact ladder: the text goes from William's line, and the Quo steps carry Quo's logo", () => {
+  const steps = contactSteps(home({ hasPhone: true }));
+  assert.deepEqual(steps.map((s) => [s.key, s.label, s.brand ?? null]), [
+    ["text", "Text from William's line", "quo"],
+    ["reply", "Landlord replies with a number", null],
+    ["call", "Sona calls and confirms", "quo"],
+  ]);
+  // The lookup and the site message are not Quo's.
+  assert.deepEqual(contactSteps(home({ status: "site_message", lookupDone: true })).filter((s) => s.brand).map((s) => s.key), ["text", "call"]);
 });
 
 test("Send all: only drafted Furnished Finder and Zillow listings over https, at most 10", () => {
@@ -97,6 +108,27 @@ test("comms lines are oldest first, name the home, cut long bodies", () => {
   assert.deepEqual(lines.map((l) => l.who), ["Agent", "Cedar Ridge landlord"]);
   assert.equal(lines[1].incoming, true);
   assert.equal(lines[1].text?.length, 400);
+});
+
+test("comms lines: Quo's logo on its texts and Sona's calls, the listing site's on a site message", () => {
+  const sources = { h1: "internal", h2: "furnished_finder", h3: "zillow", h4: "other" };
+  const row = (channel: string, homeKey: string | null) => ({ channel, homeKey }) as Parameters<typeof commsBrand>[0];
+  assert.equal(commsBrand(row("quo_text", "h1"), sources), "quo");
+  assert.equal(commsBrand(row("sona_call", null), sources), "quo");
+  assert.equal(commsBrand(row("site_message", "h2"), sources), "furnished_finder");
+  assert.equal(commsBrand(row("site_message", "h3"), sources), "zillow");
+  // No logo when the home is ours, from another site, unknown, or not named on the row.
+  for (const key of ["h1", "h4", "h9", null]) assert.equal(commsBrand(row("site_message", key), sources), null, String(key));
+  // A home key that happens to be a built-in name reads as an unknown home, not as an error.
+  for (const key of ["constructor", "toString", "__proto__"]) assert.equal(commsBrand(row("site_message", key), sources), null, key);
+  assert.equal(commsBrand(row("site_message", "h2")), null);
+  for (const channel of ["lookup", "note", "approval", "submit", "system"]) assert.equal(commsBrand(row(channel, "h2"), sources), null, channel);
+  const lines = commsLines([
+    { at: "2026-12-01T09:07:00Z", homeKey: "h2", channel: "quo_text", direction: "out", actor: "agent", summary: "First message sent", body: null },
+    { at: "2026-12-01T09:48:00Z", homeKey: "h3", channel: "site_message", direction: "out", actor: "Alex", summary: "Site message sent with Send all", body: null },
+    { at: "2026-12-01T09:50:00Z", homeKey: null, channel: "approval", direction: "none", actor: "William", summary: "Approved", body: null },
+  ], {}, sources);
+  assert.deepEqual(lines.map((l) => l.brand), ["quo", "zillow", null]);
 });
 
 test("API response: malformed rows are dropped, never guessed", () => {
