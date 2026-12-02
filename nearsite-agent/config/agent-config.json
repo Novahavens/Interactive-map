@@ -34,6 +34,10 @@
       "management company"
     ]
   },
+  "scoring": {
+    "model": "evidence-v2",
+    "_note": "How homes are ranked for a claim. evidence-v2 = lib/nearsite_core/rubric.py, weighted from six months of closed claims (docs/scoring-rubric.md). v1 = the first hand-set weights, kept for comparison. Ranking only: this sends nothing."
+  },
   "pricing": {
     "_example": true,
     "_note": "EXAMPLE values only, not Nova Havens' real pricing. The real rules live in the private overlay (NEARSITE_AGENT_CONFIG_LOCAL), never in this repo. While _example is true the checker refuses every outward step.",

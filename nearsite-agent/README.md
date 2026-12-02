@@ -19,7 +19,7 @@ While `pricing._example` is true the checker refuses every outreach, call and su
 | `skills/` | 9 skills: nearsite-orchestrator, claim-intake, home-sourcing, landlord-outreach, verification-call, submission-checker, nearsite-submit, email-submission, approval-and-reporting |
 | `agents/` | orchestrator + 8 sub-agents (checker-agent has no write tools) |
 | `hooks/hooks.json`, `hooks/live_gate.py` | PreToolUse live gate on `mcp__.*`, Bash and file edits |
-| `lib/nearsite_core/` | engine: pricing, scoring, checker, payloads, templates, messages, slack_card, state, tickets, config |
+| `lib/nearsite_core/` | engine: pricing, scoring (evidence rubric in `rubric.py`, see `docs/scoring-rubric.md`), checker, payloads, templates, messages, slack_card, state, tickets, config |
 | `scripts/ns.py` | JSON CLI the skills call |
 | `scripts/dry_run.py` | offline end-to-end run on fixtures |
 | `fixtures/claims.json` | fictional requests 90001-90003 + synthetic landlord answers (no real client data) |

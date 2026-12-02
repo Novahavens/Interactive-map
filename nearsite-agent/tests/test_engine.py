@@ -236,11 +236,16 @@ def test_tickets(tmp_path):
 
 def test_margin_is_judged_after_nearsite_fees(cfg, claims):
     # $3,700 rent on a $5,700 budget looks fine gross, but nets $1,088 after 16% fees.
-    s = scoring.score(claims["90002"], {"home_id": "9900000129", "owner_monthly": 3700, "bedrooms": 3, "pets_ok": True,
-                                        "distance_mi": 6, "availability": "Available Now"}, cfg)
-    assert any("after fees" in b for b in s.blockers)
+    thin = {"home_id": "9900000129", "owner_monthly": 3700, "bedrooms": 3, "pets_ok": True,
+            "distance_mi": 6, "availability": "Available Now"}
+    v1 = {**cfg, "scoring": {"model": "v1"}}
+    assert any("after fees" in b for b in scoring.score(claims["90002"], thin, v1).blockers)
+    # The evidence rubric keeps it in the list but flags it for management (the checker still holds the submit).
+    s = scoring.score(claims["90002"], thin, cfg)
+    assert not s.blockers and any("after fees" in x and "management" in x for x in s.to_confirm)
+    assert s.parts["margin"] == 0
     ok = scoring.score(claims["90002"], {"home_id": "9900000112", "owner_monthly": 2500, "bedrooms": 3, "pets_ok": True}, cfg)
-    assert not ok.blockers
+    assert not ok.blockers and not any("after fees" in x for x in ok.to_confirm)
 
 
 def test_messages_ask_about_pet_limits_and_never_print_none(cfg, claims):
