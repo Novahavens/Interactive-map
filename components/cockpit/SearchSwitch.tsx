@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { NAME_KEY, tidyName } from "@/lib/mine";
 import {
   COPY, MAX_READ, MAX_SET, bulkCopy, chunk, saveError, switchCopy, type SearchSwitchList, type SearchSwitchState, type SwitchRow,
@@ -86,6 +86,11 @@ export function SearchSwitchView({ state, phase = "idle", error = null, loadFail
     e.stopPropagation();
     onCancel?.();
   };
+  // The name field takes focus when it appears. Done on mount, not on a timer after the press: a timer can fire
+  // before the field is on the page, and then nothing is focused.
+  useLayoutEffect(() => {
+    if (addingName) nameRef.current?.focus();
+  }, [addingName]);
   const saveName = (e: FormEvent) => {
     e.preventDefault();
     const next = tidyName(draft);
@@ -140,7 +145,7 @@ export function SearchSwitchView({ state, phase = "idle", error = null, loadFail
       </div>
 
       {needsName && !addingName && onSaveName && (
-        <button type="button" onClick={() => { setDraft(""); setAddingName(true); requestAnimationFrame(() => nameRef.current?.focus()); }} className={cn(PLAIN, "w-fit")}>
+        <button type="button" onClick={() => { setDraft(""); setAddingName(true); }} className={cn(PLAIN, "w-fit")}>
           Add your name
         </button>
       )}
