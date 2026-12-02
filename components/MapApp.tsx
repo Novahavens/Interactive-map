@@ -25,6 +25,7 @@ import { bestMatchAvailable, effectiveSort, itemId, noLocationStart, sortResults
 import { useAgentChat } from "@/lib/use-agent-chat";
 import AgentBubble from "./AgentBubble";
 import AgentChat from "./AgentChat";
+import BrandLogo from "./BrandLogo";
 import MatchScore from "./MatchScore";
 import OutsidePanel from "./OutsidePanel";
 import OutsideRow, { NoLocationDivider } from "./OutsideRow";
@@ -915,8 +916,8 @@ export default function MapApp({ claimId: initialClaimId, apiKey, mapId }: Props
             <>
               <span className="hidden text-line2 sm:inline">/</span>
               <span className="truncate font-medium">{nearsite.title}</span>
-              <span className="hidden shrink-0 rounded px-1.5 py-px font-mono text-[11px] text-muted sm:inline" style={{ border: "1px solid var(--line)" }}>
-                Nearsite
+              <span className="hidden shrink-0 items-center rounded px-1.5 py-px text-muted sm:inline-flex" style={{ border: "1px solid var(--line)" }} data-claim-source="nearsite">
+                <BrandLogo brand="nearsite" size={16} />
               </span>
             </>
           )}

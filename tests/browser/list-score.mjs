@@ -43,7 +43,9 @@ async function open(name, { w = 1440, h = 1000, theme = "light", touch = false }
 }
 const state = (p, s) => p.locator(`[data-state="${s}"]`);
 const rowIds = (p) => state(p, "live").locator('ul[aria-label="Results"] button[id^="row-"]').evaluateAll((els) => els.map((e) => e.id));
-const chipsOf = (loc) => loc.locator(".nh-chip").evaluateAll((els) => els.map((e) => e.textContent.trim()));
+// What each chip says: its words, or the name of the logo that stands for them (the Zillow chip is its logo).
+const chipsOf = (loc) => loc.locator(".nh-chip").evaluateAll((els) => els.map((e) => e.textContent.trim() || (e.querySelector("img")?.alt ?? "")));
+const imgLoaded = (loc) => loc.evaluate((i) => i.complete && i.naturalWidth > 0);
 const out = (id) => `row-out-${id}`;
 const ours = (n) => `row-99000001${n}`;
 
@@ -167,17 +169,27 @@ const TODAY = [ours("11"), ours("01"), ours("03"), ours("12"), ours("02"), ours(
 
   // --- OutsideRow states ---
   const row = (s) => state(p, s).locator("button[id^='row-out-']");
-  check("exact: solid source letter Z, hidden from screen readers", (await row("out-exact").locator("[aria-hidden]").first().innerText()) === "Z");
+  const mark = (s) => row(s).locator("[data-source-mark]");
+  check("exact: the Zillow logo where the Z was, hidden from screen readers (the row's name says the site)", (await mark("out-exact").getAttribute("aria-hidden")) === "true" && (await mark("out-exact").innerText()) === "" && (await mark("out-exact").locator("img").getAttribute("src")) === "/logos/zillow.png" && (await imgLoaded(mark("out-exact").locator("img"))));
+  check("exact: the logo square is the size of the letter square (16 px)", await mark("out-exact").evaluate((e) => { const r = e.getBoundingClientRect(); const i = e.querySelector("img").getBoundingClientRect(); return r.width === 16 && r.height === 16 && i.width === 16 && i.height === 16; }));
+  const zChip = row("out-exact").locator('[data-chip="source"]');
+  check("source chip, Zillow: the logo alone, named Zillow, with the chip's hint on hover", (await zChip.innerText()).trim() === "" && (await zChip.locator("img").getAttribute("alt")) === "Zillow" && (await zChip.locator("img").getAttribute("title")) === "Zillow · Not in our database yet" && (await imgLoaded(zChip.locator("img"))));
+  const chipBox = (s, key) => row(s).locator(`[data-chip="${key}"]`).evaluate((e) => { const r = e.getBoundingClientRect(); return { w: r.width, h: r.height }; });
+  const [logoChip, scoreBox] = [await chipBox("out-exact", "source"), await chipBox("out-exact", "score")];
+  check("source chip, Zillow: as tall as the chip beside it and narrower than its old text", logoChip.h === scoreBox.h && logoChip.w <= 30, JSON.stringify([logoChip, scoreBox]));
+  const fChip = row("out-area").locator('[data-chip="source"]');
+  check("source chip, Furnished Finder: its key icon and its name (the icon is decoration)", (await fChip.innerText()).trim() === "Furnished Finder" && (await fChip.locator("img").getAttribute("alt")) === "" && (await fChip.locator("img").getAttribute("aria-hidden")) === "true" && (await imgLoaded(fChip.locator("img"))) && (await chipBox("out-area", "source")).h === scoreBox.h);
   check("on this claim: chip + matcher's score", same(await chipsOf(row("out-on-claim")), ["Match 96 · Strong", "Zillow", "On this claim"]), (await chipsOf(row("out-on-claim"))).join(" | "));
   check("on this claim: in the accessible name", (await row("out-on-claim").getAttribute("aria-label")).endsWith(", on this claim"));
-  check("approximate pin: ≈ distance, still an address", /≈ 4 mi/.test(await row("out-approx").innerText()) && (await row("out-approx").innerText()).startsWith("Z\n2300 Fixture Blvd"), JSON.stringify(await row("out-approx").innerText()));
-  check("area only: ≈ name, F letter, 'furnished', chip ≈ Area only", (await row("out-area").innerText()).includes("≈ Cozy 3BR near Midtown") && /furnished/.test(await row("out-area").innerText()) && same(await chipsOf(row("out-area")), ["Furnished Finder", "≈ Area only"]), (await chipsOf(row("out-area"))).join(" | "));
+  check("approximate pin: ≈ distance, still an address", /≈ 4 mi/.test(await row("out-approx").innerText()) && (await row("out-approx").innerText()).startsWith("2300 Fixture Blvd"), JSON.stringify(await row("out-approx").innerText()));
+  check("area only: ≈ name, 'furnished', chip ≈ Area only", (await row("out-area").innerText()).includes("≈ Cozy 3BR near Midtown") && /furnished/.test(await row("out-area").innerText()) && same(await chipsOf(row("out-area")), ["Furnished Finder", "≈ Area only"]), (await chipsOf(row("out-area"))).join(" | "));
   check("area only: accessible name says approximate location", (await row("out-area").getAttribute("aria-label")) === "Cozy 3BR near Midtown, outside listing from Furnished Finder, $2,700, approximate location");
-  check("list only: 'no pin', chip List only, dashed letter", (await row("out-list-only").innerText()).includes("no pin") && same(await chipsOf(row("out-list-only")), ["Furnished Finder", "List only"]) && (await row("out-list-only").locator("[aria-hidden]").first().evaluate((e) => getComputedStyle(e).borderTopStyle)) === "dashed");
+  check("list only: 'no pin', chip List only, dashed square with the logo greyed out", (await row("out-list-only").innerText()).includes("no pin") && same(await chipsOf(row("out-list-only")), ["Furnished Finder", "List only"]) && (await mark("out-list-only").evaluate((e) => getComputedStyle(e).borderTopStyle)) === "dashed" && (await mark("out-list-only").locator("img").evaluate((i) => getComputedStyle(i).filter.includes("grayscale") && Number(getComputedStyle(i).opacity) < 1)));
   check("list only: accessible name says no map location", (await row("out-list-only").getAttribute("aria-label")).endsWith(", no map location"));
   check("selected: aria-pressed + the selected look", (await row("out-selected").getAttribute("aria-pressed")) === "true" && (await row("out-selected").evaluate((e) => e.classList.contains("bg-surface-muted"))));
   check("hovered from the map: nh-row--hover", await row("out-hovered").evaluate((e) => e.classList.contains("nh-row--hover")));
   check("no rent / no beds: 'no rent' and dashes, no score chip", (await row("out-bare").innerText()).includes("no rent") && (await row("out-bare").innerText()).includes("— bd · — ba") && same(await chipsOf(row("out-bare")), ["Furnished Finder", "List only"]));
+  check("another site: no logo, so its letter on the ink square and the plain chip", (await mark("out-other").innerText()) === "A" && (await mark("out-other").locator("img").count()) === 0 && same(await chipsOf(row("out-other")), ["Match 91 · Strong", "Listing site"]) && (await row("out-other").locator("[data-brand]").count()) === 0, (await chipsOf(row("out-other"))).join(" | "));
   check("source chip has the outlined ink look", await row("out-exact").locator('[data-chip="source"]').evaluate((e) => { const s = getComputedStyle(e); return s.borderTopColor !== "rgba(0, 0, 0, 0)" && s.color === getComputedStyle(document.body).color; }));
   await row("out-exact").focus();
   check("a focus ring shows on keyboard focus", await p.evaluate(() => { document.activeElement.blur(); return true; }));
@@ -215,8 +227,8 @@ const TODAY = [ours("11"), ours("01"), ours("03"), ours("12"), ours("02"), ours(
 {
   const { ctx, p } = await open("dark", { theme: "dark" });
   check("dark theme applied", (await p.locator("html").getAttribute("data-theme")) === "dark");
-  const letter = state(p, "out-exact").locator("button [aria-hidden]").first();
-  check("dark: the source letter is ink on surface (readable both ways)", await letter.evaluate((e) => { const s = getComputedStyle(e); return s.backgroundColor !== s.color && s.backgroundColor === getComputedStyle(document.body).color; }));
+  const logos = state(p, "out-exact").locator("button img");
+  check("dark: the row's logos have loaded (their own colours, so they read on the dark surface)", (await logos.count()) === 2 && (await logos.evaluateAll((imgs) => imgs.every((i) => i.complete && i.naturalWidth > 0))));
   await p.setViewportSize({ width: 1440, height: 1700 }); // the app shell does not scroll the document, so a tall window shows every state
   await p.screenshot({ path: `${OUT}/desktop-dark.png` });
   await state(p, "live").screenshot({ path: `${OUT}/desktop-dark-best.png` });

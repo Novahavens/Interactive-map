@@ -13,7 +13,7 @@ const fail = (status: number, code: string, error: string) => NextResponse.json<
 /**
  * GET /api/claim/:claimId/cockpit
  * The hands-off agent's work on one claim: assigned homes, where each is on the contact ladder, the comms log,
- * and William's and Lou's approvals. Read-only; never cached. `{ enabled: false, … }` while the `cockpit` feature
+ * and where the approval stands. Read-only; never cached. `{ enabled: false, … }` while the `cockpit` feature
  * is off (it stays off under MAP_FEATURES=all and must be named).
  */
 export async function GET(_req: NextRequest, ctx: { params: Promise<{ claimId: string }> }) {
