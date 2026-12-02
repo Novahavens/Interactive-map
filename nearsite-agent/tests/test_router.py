@@ -7,8 +7,17 @@ from nearsite_core import router as Rt, runtime as R
 from test_runtime import T0, at, homes, rec, walk_to_ready  # noqa: F401
 
 
+class _Clock(datetime):
+    """Router events carry no time of their own (they use the wall clock), so pin it just after the test's
+    events: the fixture claims expire in late 2026 and a real clock would expire them mid-test."""
+    @classmethod
+    def now(cls, tz=None):
+        return T0 + timedelta(hours=1)
+
+
 @pytest.fixture
-def rt(tmp_path, cfg):
+def rt(tmp_path, cfg, monkeypatch):
+    monkeypatch.setattr(R, "datetime", _Clock)
     r, *_ = R.local(str(tmp_path / "rt.db"), cfg, {})
     return r
 
@@ -29,17 +38,19 @@ def test_inbox_rows_resume_the_right_claim_once(rt, claims):
     assert v[k]["status"] == "accepted" and v[homes(claims)[1]["home_key"]]["status"] == "declined"
 
 
-def test_slack_approvals_need_both_real_people(rt, claims, fx, cfg):
+def test_williams_press_alone_unlocks_submit_and_no_one_elses_counts(rt, claims, fx, cfg):
     walk_to_ready(rt, claims, fx)
     rt.send("90003", {"type": "submit_pressed", "now": at(6)})
-    W, L = cfg["approvals"]["people"]["william"]["slack_user"], cfg["approvals"]["people"]["lou"]["slack_user"]
+    W = cfg["approvals"]["people"]["william"]["slack_user"]
     batch = {"batch_id": "b1", "claims": ["nearsite:90003"]}
-    rows = [{"batch_id": "b1", "person": "william", "action": "approve", "slack_user": W, "pressed_at": "1"},
-            {"batch_id": "b1", "person": "lou", "action": "approve", "slack_user": "UIMPOSTER", "pressed_at": "2"}]
+    rows = [{"batch_id": "b1", "person": "former", "action": "approve", "slack_user": "U00000000B2", "pressed_at": "1"},
+            {"batch_id": "b1", "person": "william", "action": "approve", "slack_user": "UIMPOSTER", "pressed_at": "2"}]
     r = Rt.on_approvals(rt, batch, rows, cfg)
-    assert r["approvals"] == {"william": "approved", "lou": "waiting"}
-    rows.append({"batch_id": "b1", "person": "lou", "action": "approve", "slack_user": L, "pressed_at": "3"})
-    Rt.on_approvals(rt, batch, rows, cfg)
+    assert r["approvals"] == {"william": "waiting"}
+    assert "nearsite:90003:-:submit_claim:0" not in rt.status("90003")["work"]
+    rows.append({"batch_id": "b1", "person": "william", "action": "approve", "slack_user": W, "pressed_at": "3"})
+    r = Rt.on_approvals(rt, batch, rows, cfg)
+    assert r["approvals"] == {"william": "approved"}
     assert rt.status("90003")["work"]["nearsite:90003:-:submit_claim:0"] == "held_switch_off"
 
 

@@ -3,6 +3,41 @@
 
 export const ACTIONS = new Set(["approve", "hold", "reject"]);
 
+/** Who must approve when REQUIRED_APPROVERS_JSON is unset. The owner, 2 Dec 2026: William only. */
+export const DEFAULT_REQUIRED = ["william"];
+
+/**
+ * Reads the handler's settings through get(name) (Deno.env.get in the function).
+ *   APPROVERS_JSON           Slack user id -> person key, e.g. {"U00000000A1": "william"}
+ *   REQUIRED_APPROVERS_JSON  who must approve, e.g. ["william"]; unset means DEFAULT_REQUIRED
+ * A value that isn't valid JSON of the right shape fails closed: nobody can approve.
+ */
+export function approverSettings(get) {
+  const parse = (name, fallback) => {
+    const raw = get(name);
+    if (raw === undefined || raw === null || raw === "") return fallback;
+    try { return JSON.parse(raw); } catch { return null; }
+  };
+  const approvers = parse("APPROVERS_JSON", {});
+  const required = parse("REQUIRED_APPROVERS_JSON", DEFAULT_REQUIRED);
+  return {
+    approvers: approvers && typeof approvers === "object" && !Array.isArray(approvers) ? approvers : {},
+    required: Array.isArray(required) ? required.filter((p) => typeof p === "string" && p) : [],
+  };
+}
+
+/** "william" -> "William". */
+export function displayName(person) {
+  const p = String(person || "");
+  return p.charAt(0).toUpperCase() + p.slice(1);
+}
+
+/** ["a"] -> "A"; ["a", "b"] -> "A and B"; ["a", "b", "c"] -> "A, B and C". */
+export function joinNames(people) {
+  const n = people.map(displayName);
+  return n.length < 2 ? n.join("") : `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
+}
+
 /** Constant-time compare of two strings. */
 function safeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
@@ -25,9 +60,11 @@ export async function verifySlack({ signingSecret, timestamp, signature, rawBody
 
 /**
  * Turns a Slack block_actions payload into one approval row, or a refusal.
- * approvers: { "U00000000A1": "william", "U00000000B2": "lou" }
+ * approvers: { "U00000000A1": "william" }   (Slack user id -> person key)
+ * required:  ["william"]                    (only these people's presses are recorded)
+ * Someone in approvers but not in required is refused like a stranger.
  */
-export function toApprovalRow(payload, approvers) {
+export function toApprovalRow(payload, approvers, required = DEFAULT_REQUIRED) {
   if (!payload || payload.type !== "block_actions") return { refuse: "not a button press" };
   const act = (payload.actions || [])[0];
   if (!act || !ACTIONS.has(act.action_id)) return { refuse: "unknown action" };
@@ -37,15 +74,17 @@ export function toApprovalRow(payload, approvers) {
   if (!batchId || blockId !== `nearsite_approval:${batchId}`) return { refuse: "batch id mismatch" };
   const slackUser = payload.user && payload.user.id;
   const person = approvers[slackUser];
-  if (!person) return { refuse: "only William and Lou can approve" };
+  if (!person || !required.includes(person)) {
+    return { refuse: required.length ? `only ${joinNames(required)} can approve` : "no approvers are set up" };
+  }
   return { row: { batch_id: batchId, person, action: act.action_id, slack_user: slackUser } };
 }
 
-/** Text for the card's context line after a press. */
-export function statusLine(rows, required, names) {
+/** Text for the card's context line after a press. Only the required people count. */
+export function statusLine(rows, required) {
   const latest = {};
   for (const r of rows) latest[r.person] = r.action;
-  const parts = required.map((p) => `${names[p] || p}: ${latest[p] === "approve" ? "approved" : latest[p] || "waiting"}`);
-  const all = required.every((p) => latest[p] === "approve");
+  const parts = required.map((p) => `${displayName(p)}: ${latest[p] === "approve" ? "approved" : latest[p] || "waiting"}`);
+  const all = required.length > 0 && required.every((p) => latest[p] === "approve");
   return { text: parts.join(" · ") + (all ? " · ready to submit" : ""), allApproved: all };
 }

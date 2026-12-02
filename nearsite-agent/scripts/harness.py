@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-from nearsite_core import config, graph as G, harness as H, scoring  # noqa: E402
+from nearsite_core import approvals as A, config, graph as G, harness as H, scoring  # noqa: E402
 
 
 def simulate(store_dir: Path, now: datetime) -> dict:
@@ -70,8 +70,9 @@ def simulate(store_dir: Path, now: datetime) -> dict:
     step("tick", lambda: H.tick(st, cfg, t(91)))
     step("person presses Submit", lambda: H.ingest(st, {"type": "submit_pressed", "claim": "90003", "by": "searcher"}, t(100)))
     step("tick (waiting for approvals)", lambda: H.tick(st, cfg, t(101)))
-    step("SIMULATED: William and Lou approve", lambda: H.ingest(st, {"type": "approvals", "claim": "90003", "batch_id": "sim-1",
-                                                                     "approvals": {"william": "approved", "lou": "approved"}}, t(110)))
+    approved = {p: "approved" for p in A.required(cfg)}
+    step("SIMULATED: the configured approvers approve", lambda: H.ingest(st, {"type": "approvals", "claim": "90003", "batch_id": "sim-1",
+                                                                               "approvals": approved}, t(110)))
     step("tick (submit held: switch off)", lambda: H.tick(st, cfg, t(111)))
     step("SIMULATED: Nearsite agent submitted", lambda: H.ingest(st, {"type": "submitted", "claim": "90003", "homes": [target]}, t(120)))
     step("tick", lambda: H.tick(st, cfg, t(121)))

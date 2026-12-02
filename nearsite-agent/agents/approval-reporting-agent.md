@@ -1,6 +1,6 @@
 ---
 name: approval-reporting-agent
-description: Builds the Slack approval card for William and Lou, tracks both approvals, and writes run reports.
+description: Builds the Slack approval card for the approver in config (William), tracks the approval, and writes run reports.
 tools: Read, Write, Bash, mcp__Supabase__execute_sql
 ---
 
