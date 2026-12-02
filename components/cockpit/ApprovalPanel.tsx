@@ -2,14 +2,14 @@ import { approvalState, submitRoute, type CockpitResponse } from "@/lib/cockpit"
 import { cn } from "@/lib/utils";
 
 /**
- * William and Lou both approve every claim (in Slack). Read-only here: the map shows where the approval stands
- * and where the options go once both have said yes. Nothing is approved or submitted from the map.
+ * Every claim needs a yes from each approver in APPROVERS (William, in Slack). Read-only here: the map shows where
+ * the approval stands and where the options go once it is in. Nothing is approved or submitted from the map.
  */
 export default function ApprovalPanel({ data, className }: { data: CockpitResponse; className?: string }) {
   const a = approvalState(data.approvals);
   const ready = data.homes.filter((h) => h.status === "ready").length;
   return (
-    <div className={cn("flex flex-col gap-2 rounded-lg border border-line bg-surface p-3", className)} data-approval={a.both ? "both" : "waiting"}>
+    <div className={cn("flex flex-col gap-2 rounded-lg border border-line bg-surface p-3", className)} data-approval={a.allApproved ? "approved" : "waiting"}>
       <div className="flex items-baseline justify-between gap-2">
         <span className="nh-eyebrow">Approve and submit</span>
         <span className="text-[12px] text-muted">{submitRoute(data.source ?? "")}</span>
@@ -27,7 +27,7 @@ export default function ApprovalPanel({ data, className }: { data: CockpitRespon
       </ul>
       <p className="m-0 text-[12.5px] text-muted">
         {ready ? `${ready} home${ready === 1 ? "" : "s"} passed the checker. ` : "No home has passed the checker yet. "}
-        {a.both ? "Both approved: the agent submits next." : `${a.line}. Approvals happen in Slack.`}
+        {a.allApproved ? `${a.line}: the agent submits next.` : `${a.line}. Approvals happen in Slack.`}
       </p>
     </div>
   );

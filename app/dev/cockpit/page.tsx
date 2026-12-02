@@ -2,7 +2,7 @@
 
 // Dev-only preview of the hands-off claims cockpit (never ships: 404 in production). All data is fictional.
 //   /dev/cockpit                 a Nearsite claim mid-outreach: one verified, one replied with a number, one site message
-//   ?claim=email                 a company claim with both approvals in
+//   ?claim=email                 a company claim William has approved
 import { notFound, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import ClaimCockpit from "@/components/cockpit/ClaimCockpit";
@@ -27,7 +27,7 @@ const NEARSITE: CockpitResponse = {
   ],
 };
 const EMAIL: CockpitResponse = {
-  ...NEARSITE, source: "email", stage: "ready", approvals: { william: "approved", lou: "approved" },
+  ...NEARSITE, source: "email", stage: "ready", approvals: { william: "approved" },
   homes: NEARSITE.homes.slice(0, 2).map((h) => ({ ...h, status: "ready" as const })),
 };
 

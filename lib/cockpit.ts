@@ -4,7 +4,7 @@
 //   contactStep      where a home is on the contact ladder: text first, call after a reply with a number
 //   commsLines       the claim's comms log as display lines, newest last
 //   sendAllBatch     the one-tap Send all batch for listings with no number (Furnished Finder and Zillow only)
-//   approvalState    William and Lou both approve every claim; submit unlocks only after both
+//   approvalState    every approver in APPROVERS (William) says yes to every claim; submit unlocks only then
 
 export type CommsChannel = "quo_text" | "sona_call" | "site_message" | "lookup" | "note" | "approval" | "submit" | "system";
 
@@ -111,21 +111,41 @@ export function sendAllBatch(claimId: string, homes: CockpitHome[]) {
 }
 
 export type ApprovalValue = "approved" | "waiting" | "hold" | "reject";
-export const APPROVERS = [{ key: "william", name: "William" }, { key: "lou", name: "Lou" }] as const;
+const APPROVALS = new Set<string>(["approved", "waiting", "hold", "reject"] satisfies ApprovalValue[]);
+export interface Approver { key: string; name: string }
 
-/** William and Lou both approve every claim (Fuzz, 1 Dec 2026). */
-export function approvalState(approvals: Partial<Record<"william" | "lou", ApprovalValue>>) {
-  const rows = APPROVERS.map((p) => ({ ...p, value: (approvals[p.key] ?? "waiting") as ApprovalValue }));
+/**
+ * Who has to say yes before the agent submits a claim: William alone since 2 Dec 2026.
+ * Everything reads this list. Add a person here and the panel, its lines and the parser follow.
+ */
+export const APPROVERS = [{ key: "william", name: "William" }] as const satisfies readonly Approver[];
+export type ApproverKey = (typeof APPROVERS)[number]["key"];
+
+/** "William", "William and Dana", "William, Dana and Sam". */
+const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+
+/**
+ * Where a claim's approval stands: one row per approver, whether every one has approved, and the line the panel
+ * prints. A missing or unknown answer counts as waiting, and an empty list of approvers is never a yes.
+ */
+export function approvalState(approvals: Record<string, unknown>, approvers: readonly Approver[] = APPROVERS) {
+  const rows = approvers.map((p) => {
+    const v = approvals[p.key];
+    return { ...p, value: (typeof v === "string" && APPROVALS.has(v) ? v : "waiting") as ApprovalValue };
+  });
+  const names = (of: typeof rows) => listed(of.map((r) => r.name));
   const held = rows.filter((r) => r.value === "hold" || r.value === "reject");
   const waiting = rows.filter((r) => r.value === "waiting");
   return {
     rows,
-    both: rows.every((r) => r.value === "approved"),
-    line: held.length
-      ? `${held.map((r) => r.name).join(" and ")} put this on hold`
-      : waiting.length
-        ? `Waiting for ${waiting.map((r) => r.name).join(" and ")}`
-        : "Both approved",
+    allApproved: rows.length > 0 && rows.every((r) => r.value === "approved"),
+    line: !rows.length
+      ? "No approver is set"
+      : held.length
+        ? `${names(held)} put this on hold`
+        : waiting.length
+          ? `Waiting for ${names(waiting)}`
+          : `${names(rows)} approved`,
   };
 }
 
@@ -139,7 +159,8 @@ export interface CockpitResponse {
   source: string | null;
   searcher: string | null;
   stage: string | null;
-  approvals: Partial<Record<"william" | "lou", ApprovalValue>>;
+  /** One answer per approver in APPROVERS; an approver with no row here is still waiting. */
+  approvals: Partial<Record<ApproverKey, ApprovalValue>>;
   homes: CockpitHome[];
   comms: CommsRow[];
 }
@@ -153,15 +174,15 @@ const SOURCES = new Set(["internal", "furnished_finder", "zillow"]);
 const STATUSES = new Set<HomeStatus>(["suggested", "accepted", "site_message", "messaged", "answers_in", "ok_to_call", "called", "verified",
   "ready", "submitted", "declined", "dropped", "needs_person"]);
 const CHANNELS = new Set<CommsChannel>(["quo_text", "sona_call", "site_message", "lookup", "note", "approval", "submit", "system"]);
-const APPROVALS = new Set<ApprovalValue>(["approved", "waiting", "hold", "reject"]);
 
 /** Turns map_agent_cockpit's JSON into the response; anything malformed is dropped, never guessed. */
 export function toCockpitResponse(data: unknown): CockpitResponse {
   if (!isRow(data) || data.ok !== true || data.found !== true) return { ...COCKPIT_OFF, enabled: true };
   const approvals: CockpitResponse["approvals"] = {};
-  if (isRow(data.approvals)) for (const k of ["william", "lou"] as const) {
-    const v = data.approvals[k];
-    if (typeof v === "string" && APPROVALS.has(v as ApprovalValue)) approvals[k] = v as ApprovalValue;
+  // Only the approvers in APPROVERS are read; a row for anyone else is ignored.
+  if (isRow(data.approvals)) for (const { key } of APPROVERS) {
+    const v = data.approvals[key];
+    if (typeof v === "string" && APPROVALS.has(v)) approvals[key] = v as ApprovalValue;
   }
   const homes: CockpitHome[] = (Array.isArray(data.homes) ? data.homes : []).filter(isRow).flatMap((h) => {
     const key = str(h.home_key), status = str(h.status) as HomeStatus | null;

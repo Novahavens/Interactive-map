@@ -12,7 +12,7 @@ const SOURCE = { internal: "Our home", furnished_finder: "Furnished Finder", zil
 
 /**
  * The hands-off cockpit for one claim: homes the agent assigned, where each landlord is on the contact ladder,
- * Send all for site-only listings, the comms log, and the two approvals. Draws nothing while the `cockpit`
+ * Send all for site-only listings, the comms log, and the approval. Draws nothing while the `cockpit`
  * feature is off. `initial` lets the dev preview pass fictional data instead of reading the API.
  */
 export default function ClaimCockpit({ claimId, initial, className }: { claimId: string; initial?: CockpitResponse; className?: string }) {
