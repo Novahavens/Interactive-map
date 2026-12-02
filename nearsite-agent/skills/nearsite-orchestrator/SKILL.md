@@ -23,10 +23,10 @@ You coordinate the claims pipeline. You don't do the specialist work yourself; y
 | Answers in | `landlord-outreach` | name, address, phone, availability, OK to call | landlord wrote yes to a call |
 | Verification call | `verification-call` | every answer from the call script | `submission-checker` call check passes, credits left |
 | Ready | `submission-checker` | pass or the list of blockers | all blockers cleared |
-| Approval | `approval-and-reporting` | Slack card to William and Lou | **both** press Approve on the same batch |
+| Approval | `approval-and-reporting` | Slack card to the approver (William) | every approver in config `approvals.nearsite_required` (today **William** alone) presses Approve on the same batch |
 | Submit | `nearsite-submit` or `email-submission` | proposal submitted, or email draft for a person | gate ticket issued by `ns.py issue-ticket` |
 
-Three people-decisions are built in and you never make them for anyone: which homes to pursue (tick or X), the Submit button in the map, and William's and Lou's approval. A tap on a suggested reply is not an approval.
+Three people-decisions are built in and you never make them for anyone: which homes to pursue (tick or X), the Submit button in the map, and William's approval in Slack. A tap on a suggested reply is not an approval.
 
 ## How to run a step
 

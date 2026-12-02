@@ -1,7 +1,7 @@
 """Turns outside events into resumes of the right claim thread.
 
     map tick / X / Submit / send back   agent_inbox row          -> human_pick / submit_pressed / person_action
-    Slack Approve (both people)         agent_approvals rows     -> approvals, then submission_approvals rows
+    Slack Approve (approvers in config) agent_approvals rows     -> approvals, then submission_approvals rows
     Quo message from a landlord          webhook payload          -> landlord_message (STOP honoured at once)
     Nearsite feed / expiry               scheduled sweep          -> start / tick
 
@@ -76,7 +76,7 @@ def consume_inbox(rt: Runtime, rows: Iterable[dict], mark: Callable[[int, str | 
 
 def on_approvals(rt: Runtime, batch: dict, rows: list[dict], cfg: dict, now: datetime | None = None) -> dict:
     """batch: {"batch_id", "claims": [claim keys]}. Resumes each claim with the approval state.
-    Only rows whose Slack id matches the configured approver count (approvals.from_rows)."""
+    Only rows from a configured approver with their configured Slack id count (approvals.from_rows)."""
     ap = A.from_rows(rows, batch["batch_id"], cfg)
     times = [w for w in (_when(r.get("pressed_at")) for r in rows) if w]
     ev = {"type": "approvals", "approvals": ap, "batch_id": batch["batch_id"]}

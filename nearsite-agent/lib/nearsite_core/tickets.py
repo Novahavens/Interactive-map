@@ -1,7 +1,8 @@
 """Gate tickets: the only way a final submit gets past the live gate hook.
 
-A ticket is written after the checker passes AND (for Nearsite) both approvals
-are in. The hook consumes one ticket per final submit click or email send.
+A ticket is written after the checker passes AND (for Nearsite) every approver
+in config approvals.nearsite_required has approved. The hook consumes one
+ticket per final submit click or email send.
 No ticket, expired ticket, or a ticket for another action means the hook
 blocks the tool call.
 """

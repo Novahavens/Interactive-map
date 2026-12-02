@@ -1,6 +1,6 @@
 # Nearsite claims agent
 
-Claude Code plugin for Nova Havens' claims pipeline: intake, sourcing (our homes first), landlord outreach, verification calls, a checker gate, two-person Slack approval, then Nearsite or email submission. A LangGraph harness walks each claim and home on a graph and resumes on events (Quo replies, Slack presses, map decisions). **Ships switched off**: every outward step needs three locks plus, for submits, a one-time ticket.
+Claude Code plugin for Nova Havens' claims pipeline: intake, sourcing (our homes first), landlord outreach, verification calls, a checker gate, Slack approval by the approvers in config (William), then Nearsite or email submission. A LangGraph harness walks each claim and home on a graph and resumes on events (Quo replies, Slack presses, map decisions). **Ships switched off**: every outward step needs three locks plus, for submits, a one-time ticket.
 
 ## Private values (never in this repo)
 
@@ -19,7 +19,7 @@ While `pricing._example` is true the checker refuses every outreach, call and su
 | `skills/` | 9 skills: nearsite-orchestrator, claim-intake, home-sourcing, landlord-outreach, verification-call, submission-checker, nearsite-submit, email-submission, approval-and-reporting |
 | `agents/` | orchestrator + 8 sub-agents (checker-agent has no write tools) |
 | `hooks/hooks.json`, `hooks/live_gate.py` | PreToolUse live gate on `mcp__.*`, Bash and file edits |
-| `lib/nearsite_core/` | engine: pricing, scoring, checker, payloads, templates, messages, slack_card, state, tickets, config |
+| `lib/nearsite_core/` | engine: pricing, scoring (evidence rubric in `rubric.py`, see `docs/scoring-rubric.md`), checker, payloads, templates, messages, slack_card, state, tickets, config |
 | `scripts/ns.py` | JSON CLI the skills call |
 | `scripts/dry_run.py` | offline end-to-end run on fixtures |
 | `fixtures/claims.json` | fictional requests 90001-90003 + synthetic landlord answers (no real client data) |
@@ -42,6 +42,6 @@ CI (`.github/workflows/ci.yml`, job *agent*) runs all of it on every pull reques
 
 ## Live gate
 
-Allowed only when `live.master`, `live.<switch>` and env `NEARSITE_AGENT_LIVE=1` are all set. Nearsite submit / add-property save and email send also consume a one-time ticket from `ns.py issue-ticket` (re-runs the checker; in live mode reads approvals only from `agent_approvals`, keeping a row only when its Slack user matches the configured approver). Always blocked: edits to config/hook/tickets, writes to approvals tables, pressing Send in listing messengers. Decisions log to `~/.nearsite-agent/audit.jsonl`. Fails closed on any error.
+Allowed only when `live.master`, `live.<switch>` and env `NEARSITE_AGENT_LIVE=1` are all set. Nearsite submit / add-property save and email send also consume a one-time ticket from `ns.py issue-ticket` (re-runs the checker; in live mode reads approvals only from `agent_approvals`, keeping a row only when its person is in `approvals.nearsite_required` and its Slack user matches that approver's). Always blocked: edits to config/hook/tickets, writes to approvals tables, pressing Send in listing messengers. Decisions log to `~/.nearsite-agent/audit.jsonl`. Fails closed on any error.
 
 The gate is a guardrail inside Claude Code, not a sandbox: it matches tool names and text. Real credentials for Quo, Slack and Nearsite should only be given to the agent's environment when its switch is on.

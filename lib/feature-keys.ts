@@ -2,7 +2,7 @@
 // lib/features.ts and reports the result in GET /api/health; the browser reads it with featuresOn()
 // (components/property/health.ts). Every feature is off unless MAP_FEATURES names it.
 
-export const FEATURE_KEYS = ["outside", "bestMatch", "chat", "addOutside", "submit", "mine", "nearsite", "findPhone", "templates", "cockpit"] as const;
+export const FEATURE_KEYS = ["outside", "bestMatch", "chat", "addOutside", "submit", "mine", "nearsite", "findPhone", "templates", "agentGraph", "cockpit"] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
 
@@ -16,6 +16,7 @@ export const NO_FEATURES: Readonly<Record<FeatureKey, boolean>> = Object.freeze(
   nearsite: false,
   findPhone: false,
   templates: false,
+  agentGraph: false,
   cockpit: false,
 });
 
@@ -30,7 +31,7 @@ export interface FeatureNeeds {
 }
 
 // "mine" only filters claims the browser already has, so it needs nothing from the server.
-const NEEDS_SECRET: ReadonlySet<FeatureKey> = new Set(["outside", "bestMatch", "chat", "addOutside", "submit", "nearsite", "findPhone", "templates", "cockpit"]);
+const NEEDS_SECRET: ReadonlySet<FeatureKey> = new Set(["outside", "bestMatch", "chat", "addOutside", "submit", "nearsite", "findPhone", "templates", "agentGraph", "cockpit"]);
 // Hands-off cockpit (1 Dec 2026): on only when MAP_FEATURES names it. "all" leaves it off, so a deploy with
 // MAP_FEATURES=all can't switch it on before Will and Virginia approve the go-live.
 const EXPLICIT_ONLY: ReadonlySet<FeatureKey> = new Set(["cockpit"]);

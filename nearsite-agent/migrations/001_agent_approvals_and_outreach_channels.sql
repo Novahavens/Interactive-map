@@ -7,7 +7,7 @@
 --   scores        typed_matches / nearsite_matches (what the map's Best match shows)
 --   outreach      landlord_outreach (what the map's outreach line shows)
 --   submit state  submission_approvals (what the map's submit status shows)
--- New here: the two-person Slack approvals, and the outreach channels the agent adds.
+-- New here: the Slack approvals (who approves is config, not this file), and the outreach channels the agent adds.
 --
 -- Rollback:
 --   drop table if exists public.agent_approvals;
@@ -17,12 +17,16 @@
 --     add constraint landlord_outreach_status_check check (status = any (array['queued','sending','sent','replied','address_found','no_answer','failed','cancelled']));
 
 -- 1. Slack approval presses for Nearsite batches. Written ONLY by the Slack button handler.
---    When William and Lou have both approved a batch, the harness writes one submission_approvals
+--    When every configured approver has approved a batch, the harness writes one submission_approvals
 --    row per option (state 'approved'), so the map's submit status shows it with no new UI.
+--    `person` is a config key, not a list of names here: who may approve lives in the agent's config
+--    (approvals.nearsite_required) and the handler's REQUIRED_APPROVERS_JSON, so changing approvers
+--    needs no migration. The handler refuses anyone else, and the agent counts a row only when its
+--    person is required and its Slack id is that person's configured one.
 create table if not exists public.agent_approvals (
   id bigint generated always as identity primary key,
   batch_id text not null,
-  person text not null check (person in ('william','lou')),
+  person text not null check (person ~ '^[a-z][a-z0-9_]{0,31}$'),
   action text not null check (action in ('approve','hold','reject')),
   slack_user text not null,
   pressed_at timestamptz not null default now()

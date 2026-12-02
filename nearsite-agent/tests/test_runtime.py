@@ -67,7 +67,7 @@ def test_full_path_to_submitted_with_outward_work_held(rt, claims, fx):
     r, ob, dq = rt
     k, _ = walk_to_ready(r, claims, fx)
     r.send("90003", {"type": "submit_pressed", "now": at(6)})
-    s = r.send("90003", {"type": "approvals", "approvals": {"william": "approved", "lou": "approved"}, "now": at(7)})
+    s = r.send("90003", {"type": "approvals", "approvals": {"william": "approved"}, "now": at(7)})
     assert s["work"]["nearsite:90003:-:submit_claim:0"] == "held_switch_off"
     s = r.send("90003", {"type": "submitted", "homes": [k], "now": at(8)})
     assert s["stage"] == "submitted"
@@ -77,12 +77,15 @@ def test_full_path_to_submitted_with_outward_work_held(rt, claims, fx):
     assert r.send("90003", {"type": "tick", "now": at(10)})["stage"] == "won"   # finished claims ignore events
 
 
-def test_one_approval_is_not_enough(rt, claims, fx):
+def test_only_the_configured_approver_unlocks_submit(rt, claims, fx):
     r, *_ = rt
     walk_to_ready(r, claims, fx)
     r.send("90003", {"type": "submit_pressed", "now": at(6)})
-    s = r.send("90003", {"type": "approvals", "approvals": {"william": "approved"}, "now": at(7)})
-    assert CFG.load(CFG.CONFIG_PATH)["approvals"]["people"]["lou"]["name"] in s["waiting_for"]["waiting_on"] and "nearsite:90003:-:submit_claim:0" not in s["work"]
+    s = r.send("90003", {"type": "approvals", "approvals": {"someone_else": "approved"}, "now": at(7)})
+    w = CFG.load(CFG.CONFIG_PATH)["approvals"]["people"]["william"]["name"]
+    assert w in s["waiting_for"]["waiting_on"] and "nearsite:90003:-:submit_claim:0" not in s["work"]
+    s = r.send("90003", {"type": "approvals", "approvals": {"william": "approved"}, "now": at(8)})
+    assert s["work"]["nearsite:90003:-:submit_claim:0"] == "held_switch_off"
 
 
 def test_survives_a_restart(tmp_path, claims, cfg):

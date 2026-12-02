@@ -21,7 +21,7 @@ target 20 homes; internal is enough when 5 homes score 70+ with no blockers; rad
 Monthly markup target and floor come from config `pricing` (real values in the private overlay; under the floor needs management). Nearsite takes 6% platform + the request's referral fee (usually 10%), so a Nearsite quote is (owner rent + markup target) ÷ 0.84, capped at the budget. Per-day rate = monthly ÷ 30.
 
 ## Who approves
-Nearsite submits: William and Lou, both, in Slack. Email options: a person sends the draft.
+Nearsite submits: William, in Slack (config `approvals.nearsite_required`; the owner, 2 Dec 2026). Email options: a person sends the draft.
 
 ## Quo
 From +15550100000 (the shared Quo inbox). Sona text conversations and calls use automation credits: 1,000 a month, a call is 50, keep 100 in reserve. That's about 18 calls a month on the current plan.

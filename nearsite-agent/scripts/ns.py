@@ -64,7 +64,7 @@ def main() -> int:
                "effective": config.live_report(cfg)}
     elif a.cmd == "shortlist":
         r = scoring.shortlist(_j(a.claim), _j(a.internal), _j(a.external) if a.external else [], cfg)
-        out = {**r, "homes": [h.__dict__ | {"tick": not h.blockers} for h in r["homes"]]}
+        out = {**r, "homes": [h.to_dict() | {"tick": not h.blockers} for h in r["homes"]]}
     elif a.cmd == "message":
         fn = {"in_app": messages.in_app_draft, "sona_text": messages.sona_text_task,
               "sona_call": messages.sona_call_task, "follow_up": messages.follow_up}[a.kind]

@@ -34,6 +34,10 @@
       "management company"
     ]
   },
+  "scoring": {
+    "model": "evidence-v2",
+    "_note": "How homes are ranked for a claim. evidence-v2 = lib/nearsite_core/rubric.py, weighted from six months of closed claims (docs/scoring-rubric.md). v1 = the first hand-set weights, kept for comparison. Ranking only: this sends nothing."
+  },
   "pricing": {
     "_example": true,
     "_note": "EXAMPLE values only, not Nova Havens' real pricing. The real rules live in the private overlay (NEARSITE_AGENT_CONFIG_LOCAL), never in this repo. While _example is true the checker refuses every outward step.",
@@ -82,20 +86,15 @@
     "max_attempts": 2
   },
   "approvals": {
+    "_note": "Who must press Approve in Slack before a Nearsite submit. Code reads this list and names nobody itself. The owner, 2 Dec 2026: William only. Real names and Slack ids come from the private overlay.",
     "nearsite_required": [
-      "william",
-      "lou"
+      "william"
     ],
     "people": {
       "william": {
         "name": "Approver One",
         "full_name": "Approver One",
         "slack_user": "U00000000A1"
-      },
-      "lou": {
-        "name": "Approver Two",
-        "full_name": "Approver Two",
-        "slack_user": "U00000000B2"
       }
     },
     "ticket_ttl_minutes": 120
@@ -132,7 +131,6 @@
       "homes_verified": "numeric_mm9f7djs",
       "options_submitted": "numeric_mm9fpndw",
       "william_approval": "color_mm9fv2t5",
-      "lou_approval": "color_mm9fgq96",
       "supabase_claim_id": "text_mm9fxyrt"
     },
     "groups": {

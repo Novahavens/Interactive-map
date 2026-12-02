@@ -19,7 +19,7 @@ Then read the payload the sub-agent built and compare it with the engine's own: 
 
 ## What it checks
 
-See `references/rules.md`. In short: verified by the landlord, every required field, address starts with a house number, apartments have a floor, bedrooms, dates cover the stay, pets confirmed, needs from the notes (no stairs, parking), quote under the budget, markup at least the floor in `pricing` unless management agreed, claim not expired, Nearsite contact set, and both William's and Lou's approvals.
+See `references/rules.md`. In short: verified by the landlord, every required field, address starts with a house number, apartments have a floor, bedrooms, dates cover the stay, pets confirmed, needs from the notes (no stairs, parking), quote under the budget, markup at least the floor in `pricing` unless management agreed, claim not expired, Nearsite contact set, and the approval of every approver in `approvals.nearsite_required` (today William).
 
 ## Return
 

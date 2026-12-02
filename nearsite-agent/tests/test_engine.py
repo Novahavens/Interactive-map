@@ -123,7 +123,7 @@ def test_call_needs_written_consent_and_credits(cfg, claims, verified_home):
 
 
 # ---------- checker: submit ----------
-def test_submit_blocked_until_contact_and_both_approvals(cfg, live_cfg, claims, verified_home):
+def test_submit_blocked_until_contact_and_approval(cfg, live_cfg, claims, verified_home):
     c = claims["90003"]
     q = pricing.quote(c, verified_home, cfg).to_dict()
     assert cfg["nearsite"]["proposal_contact"]["name"]
@@ -132,16 +132,46 @@ def test_submit_blocked_until_contact_and_both_approvals(cfg, live_cfg, claims, 
     assert not v.passed and any("contact name" in b for b in v.blockers)
     v = checker.check_submit(c, verified_home, q, {"now": NOW}, cfg)
     assert not v.passed and not any("contact name" in b for b in v.blockers)
+    w = cfg["approvals"]["people"]["william"]["name"]
+    none = checker.check_submit(c, verified_home, q, {"now": NOW}, live_cfg)
+    assert not none.passed and none.blockers == [f"Waiting for {w}'s approval in Slack."]
     only_w = checker.check_submit(c, verified_home, q, {"now": NOW, "approvals": {"william": "approved"}}, live_cfg)
-    lou = cfg["approvals"]["people"]["lou"]["name"]
-    assert not only_w.passed and any(lou in b for b in only_w.blockers)
-    both = checker.check_submit(c, verified_home, q, {"now": NOW, "approvals": {"william": "approved", "lou": "approved"}}, live_cfg)
-    assert both.passed, both.blockers
+    assert only_w.passed, only_w.blockers
+
+
+def test_william_alone_unlocks_submit_and_the_approvers_come_from_config(live_cfg, claims, verified_home):
+    """The owner, 2 Dec 2026: William approves Nearsite submits. His approval alone unlocks; anyone else's
+    counts for nothing. The list is config, so a wider list needs everyone on it and an empty one blocks."""
+    from nearsite_core import approvals as A
+    c = claims["90003"]
+    q = pricing.quote(c, verified_home, live_cfg).to_dict()
+
+    def run(ap, cf=live_cfg):
+        return checker.check_submit(c, verified_home, q, {"now": NOW, "approvals": ap}, cf)
+
+    assert A.required(live_cfg) == ["william"] and list(live_cfg["approvals"]["people"]) == ["william"]
+    assert run({"william": "approved"}).passed
+    assert not run({"someone_else": "approved"}).passed          # not in the configured list
+    assert not run({"william": "hold"}).passed
+    two = json.loads(json.dumps(live_cfg))
+    two["approvals"]["nearsite_required"] = ["william", "second"]
+    two["approvals"]["people"]["second"] = {"name": "Second", "slack_user": "U00000000C3"}
+    v = run({"william": "approved"}, two)
+    assert not v.passed and v.blockers == ["Waiting for Second's approval in Slack."]
+    assert run({"william": "approved", "second": "approved"}, two).passed
+    empty = json.loads(json.dumps(live_cfg))
+    empty["approvals"]["nearsite_required"] = []
+    v = run({"william": "approved"}, empty)
+    assert not v.passed and any("No approvers are set" in b for b in v.blockers)
+    ghost = json.loads(json.dumps(live_cfg))
+    ghost["approvals"]["nearsite_required"] = ["william", "ghost"]                  # listed but not set up
+    v = run({"william": "approved", "ghost": "approved"}, ghost)
+    assert not v.passed and any("'ghost'" in b for b in v.blockers)
 
 
 def test_submit_catches_each_rule(live_cfg, claims, verified_home):
     c90002 = claims["90002"]
-    ap = {"now": NOW, "approvals": {"william": "approved", "lou": "approved"}}
+    ap = {"now": NOW, "approvals": {"william": "approved"}}
     q = pricing.quote(c90002, verified_home, live_cfg).to_dict()
     v = checker.check_submit(c90002, {**verified_home, "single_level": False, "parking_spaces": 1}, q, ap, live_cfg)
     text = " ".join(v.blockers)
@@ -194,20 +224,21 @@ def test_email_templates(cfg, claims, verified_home):
 
 
 # ---------- slack card, state, tickets ----------
-def test_slack_card_needs_both(cfg):
+def test_slack_card_needs_the_configured_approver(cfg):
     card = slack_card.build("b1", [], cfg)
-    ppl = cfg["approvals"]["people"]
-    assert f'{ppl["william"]["name"]} and {ppl["lou"]["name"]}' in card["blocks"][1]["elements"][0]["text"]
+    w = cfg["approvals"]["people"]["william"]["name"]
+    assert card["blocks"][1]["elements"][0]["text"].endswith(f"needs {w}")
     r = slack_card.approvals_complete([{"person": "william", "action": "approve", "batch_id": "b1"}], "b1", cfg)
+    assert r["all_approved"] and r["status"] == {"william": "approved"}
+    r = slack_card.approvals_complete([{"person": "william", "action": "approve", "batch_id": "other"}], "b1", cfg)
     assert not r["all_approved"]
     r = slack_card.approvals_complete([{"person": "william", "action": "approve", "batch_id": "b1"},
-                                       {"person": "lou", "action": "approve", "batch_id": "b1"},
-                                       {"person": "lou", "action": "approve", "batch_id": "other"}], "b1", cfg)
-    assert r["all_approved"]
-    r = slack_card.approvals_complete([{"person": "william", "action": "approve", "batch_id": "b1"},
-                                       {"person": "lou", "action": "approve", "batch_id": "b1"},
-                                       {"person": "lou", "action": "hold", "batch_id": "b1"}], "b1", cfg)
+                                       {"person": "william", "action": "hold", "batch_id": "b1"}], "b1", cfg)
     assert not r["all_approved"]
+    r = slack_card.approvals_complete([{"person": "someone_else", "action": "approve", "batch_id": "b1"}], "b1", cfg)
+    assert not r["all_approved"]
+    empty = {**cfg, "approvals": {**cfg["approvals"], "nearsite_required": []}}
+    assert not slack_card.approvals_complete([], "b1", empty)["all_approved"]
 
 
 def test_state_machine_cannot_skip_gates():
@@ -236,11 +267,16 @@ def test_tickets(tmp_path):
 
 def test_margin_is_judged_after_nearsite_fees(cfg, claims):
     # $3,700 rent on a $5,700 budget looks fine gross, but nets $1,088 after 16% fees.
-    s = scoring.score(claims["90002"], {"home_id": "9900000129", "owner_monthly": 3700, "bedrooms": 3, "pets_ok": True,
-                                        "distance_mi": 6, "availability": "Available Now"}, cfg)
-    assert any("after fees" in b for b in s.blockers)
+    thin = {"home_id": "9900000129", "owner_monthly": 3700, "bedrooms": 3, "pets_ok": True,
+            "distance_mi": 6, "availability": "Available Now"}
+    v1 = {**cfg, "scoring": {"model": "v1"}}
+    assert any("after fees" in b for b in scoring.score(claims["90002"], thin, v1).blockers)
+    # The evidence rubric keeps it in the list but flags it for management (the checker still holds the submit).
+    s = scoring.score(claims["90002"], thin, cfg)
+    assert not s.blockers and any("after fees" in x and "management" in x for x in s.to_confirm)
+    assert s.parts["margin"] == 0
     ok = scoring.score(claims["90002"], {"home_id": "9900000112", "owner_monthly": 2500, "bedrooms": 3, "pets_ok": True}, cfg)
-    assert not ok.blockers
+    assert not ok.blockers and not any("after fees" in x for x in ok.to_confirm)
 
 
 def test_messages_ask_about_pet_limits_and_never_print_none(cfg, claims):
@@ -250,18 +286,22 @@ def test_messages_ask_about_pet_limits_and_never_print_none(cfg, claims):
     assert "None" not in messages.sona_text_task(c, {}, cfg) and "None" not in messages.sona_call_task(c, {}, cfg)
 
 
-def test_approvals_reader_needs_both_and_checks_slack_ids(cfg):
+def test_approvals_reader_counts_only_configured_approvers_with_their_slack_ids(cfg):
     from nearsite_core import approvals as A
-    W, L = cfg["approvals"]["people"]["william"]["slack_user"], cfg["approvals"]["people"]["lou"]["slack_user"]
-    rows = [{"batch_id": "b", "person": "william", "action": "approve", "slack_user": W, "pressed_at": "1"}]
-    assert A.from_rows(rows, "b", cfg) == {"william": "approved", "lou": "waiting"}
-    rows.append({"batch_id": "b", "person": "lou", "action": "approve", "slack_user": "UFAKE", "pressed_at": "2"})
-    assert A.from_rows(rows, "b", cfg)["lou"] == "waiting"            # wrong Slack id ignored
-    rows.append({"batch_id": "b", "person": "lou", "action": "approve", "slack_user": L, "pressed_at": "3"})
-    assert A.from_rows(rows, "b", cfg) == {"william": "approved", "lou": "approved"}
+    W = cfg["approvals"]["people"]["william"]["slack_user"]
+    rows = [{"batch_id": "b", "person": "william", "action": "approve", "slack_user": "UFAKE", "pressed_at": "1"},
+            {"batch_id": "b", "person": "former", "action": "approve", "slack_user": "U00000000B2", "pressed_at": "2"}]
+    assert A.from_rows(rows, "b", cfg) == {"william": "waiting"}     # wrong Slack id and someone not configured: ignored
+    extra = json.loads(json.dumps(cfg))
+    extra["approvals"]["people"]["former"] = {"name": "F", "slack_user": "U00000000B2"}
+    assert A.from_rows(rows, "b", extra) == {"william": "waiting"}   # in people but not required: still ignored
+    rows.append({"batch_id": "b", "person": "william", "action": "approve", "slack_user": W, "pressed_at": "3"})
+    assert A.from_rows(rows, "b", cfg) == {"william": "approved"}
     rows.append({"batch_id": "b", "person": "william", "action": "hold", "slack_user": W, "pressed_at": "4"})
     assert A.from_rows(rows, "b", cfg)["william"] == "hold"           # latest press wins
-    assert A.from_rows(rows, "other", cfg) == {"william": "waiting", "lou": "waiting"}
+    assert A.from_rows(rows, "other", cfg) == {"william": "waiting"}
+    assert A.names(cfg) == cfg["approvals"]["people"]["william"]["name"]
+    assert A.names({"approvals": {"people": {}}}, ["a", "b", "c"]) == "a, b and c"
 
 
 # ---------- example pricing and the private overlay ----------
@@ -271,7 +311,7 @@ def test_example_pricing_blocks_every_outward_step(cfg, live_cfg, claims, verifi
     ex["pricing"]["_example"] = True
     c = claims["90003"]
     q = pricing.quote(c, verified_home, ex).to_dict()
-    ap = {"now": NOW, "approvals": {"william": "approved", "lou": "approved"}}
+    ap = {"now": NOW, "approvals": {"william": "approved"}}
     assert checker.check_submit(c, verified_home, q, ap, live_cfg).passed
     for v in (checker.check_submit(c, verified_home, q, ap, ex),
               checker.check_outreach(c, verified_home, "Is it free?", {}, ex),
@@ -284,13 +324,15 @@ def test_committed_config_is_example_and_overlay_merges(tmp_path, monkeypatch):
     base = config.load(config.CONFIG_PATH)
     assert base["pricing"]["_example"] is True
     assert not any(base["live"].values())
+    assert base["approvals"]["nearsite_required"] == ["william"] and list(base["approvals"]["people"]) == ["william"]
     ov = tmp_path / "overlay.json"
-    ov.write_text(json.dumps({"_note": "x", "pricing": {"_example": False, "admin_fee": 1}, "approvals": {"people": {"lou": {"name": "L"}}}}))
+    ov.write_text(json.dumps({"_note": "x", "pricing": {"_example": False, "admin_fee": 1}, "approvals": {"people": {"william": {"name": "W"}}}}))
     monkeypatch.setenv("NEARSITE_AGENT_CONFIG_LOCAL", str(ov))
     merged = config.load()
     assert merged["pricing"]["_example"] is False and merged["pricing"]["admin_fee"] == 1
     assert merged["pricing"]["clean_fee_min"] == base["pricing"]["clean_fee_min"]  # untouched keys stay
-    assert merged["approvals"]["people"]["lou"]["name"] == "L" and merged["approvals"]["people"]["lou"]["slack_user"]
+    assert merged["approvals"]["people"]["william"]["name"] == "W" and merged["approvals"]["people"]["william"]["slack_user"]
+    assert merged["approvals"]["nearsite_required"] == ["william"]
     assert "_note" not in merged or merged["_note"] == base["_note"]
     assert not any(merged["live"].values())
 

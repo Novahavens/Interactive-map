@@ -22,12 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(ROOT / "hooks"))
 
-from nearsite_core import checker, config, messages, payloads, pricing, scoring, slack_card, templates, tickets  # noqa: E402
+from nearsite_core import approvals, checker, config, messages, payloads, pricing, scoring, slack_card, templates, tickets  # noqa: E402
 import live_gate  # noqa: E402
 
 
 def run(fixtures: Path, out: Path, now: datetime) -> dict:
     cfg = config.load()
+    approved = {p: "approved" for p in approvals.required(cfg)}   # every configured approver pressed Approve
     data = json.loads(fixtures.read_text())
     out.mkdir(parents=True, exist_ok=True)
     report = {"generated_at": now.isoformat(), "live": {s: config.is_live(s, cfg) for s in config.LIVE_SWITCHES}, "claims": []}
@@ -61,13 +62,13 @@ def run(fixtures: Path, out: Path, now: datetime) -> dict:
             v_before = checker.check_submit(claim, home, q, ctx_none, cfg)
             cfg_contact = json.loads(json.dumps(cfg))
             cfg_contact["nearsite"]["proposal_contact"] = {"name": "TEST CONTACT", "phone": "TEST"}
-            v_after = checker.check_submit(claim, home, q, {"now": now, "approvals": {"william": "approved", "lou": "approved"}}, cfg_contact)
+            v_after = checker.check_submit(claim, home, q, {"now": now, "approvals": approved}, cfg_contact)
             prop = payloads.proposal(claim, home, q, cfg)
             addp = payloads.add_property(home, cfg)
             opt = templates.fill(1, claim, {**home, "distance_mi": home.get("distance_mi")}, q, cfg)
             entry["verified_home"] = {
                 "home_id": h_id, "synthetic": True, "quote": q, "call_check": call_v.to_dict(),
-                "submit_check_now": v_before.to_dict(), "submit_check_if_contact_set_and_both_approved": v_after.to_dict(),
+                "submit_check_now": v_before.to_dict(), "submit_check_if_contact_set_and_approved": v_after.to_dict(),
                 "nearsite_add_property": addp, "nearsite_proposal": prop, "email_option": opt["text"],
                 "sona_call_task": messages.sona_call_task(claim, home, cfg),
             }
@@ -79,7 +80,8 @@ def run(fixtures: Path, out: Path, now: datetime) -> dict:
     card = slack_card.build(batch, slack_items, cfg)
     (out / "slack_card.json").write_text(json.dumps(card, indent=1))
     report["slack_card_file"] = "slack_card.json"
-    report["approvals_one_press"] = slack_card.approvals_complete([{"person": "william", "action": "approve", "batch_id": batch}], batch, cfg)
+    report["approvals_one_press_each"] = slack_card.approvals_complete(
+        [{"person": p, "action": "approve", "batch_id": batch} for p in approvals.required(cfg)], batch, cfg)
 
     # Ask the gate what it would do, with an isolated tickets folder.
     with tempfile.TemporaryDirectory() as td:
@@ -98,7 +100,7 @@ def run(fixtures: Path, out: Path, now: datetime) -> dict:
         live_cfg["live"] = {k: True for k in live_cfg["live"]}
         env_on = {"NEARSITE_AGENT_LIVE": "1"}
         gate["submit_all_switches_on_no_ticket"] = live_gate.decide(*probes["nearsite_submit_click"], env=env_on, cfg=live_cfg, state_dir=sd)["decision"]
-        tickets.issue("nearsite_submit", "90003", ["9900000140"], True, {"william": "approved", "lou": "approved"}, 120, sd)
+        tickets.issue("nearsite_submit", "90003", ["9900000140"], True, approved, 120, sd)
         gate["submit_all_switches_on_with_ticket"] = live_gate.decide(*probes["nearsite_submit_click"], env=env_on, cfg=live_cfg, state_dir=sd)["decision"]
         gate["second_submit_same_ticket"] = live_gate.decide(*probes["nearsite_submit_click"], env=env_on, cfg=live_cfg, state_dir=sd)["decision"]
         report["gate_probes"] = gate
@@ -119,7 +121,7 @@ def main() -> int:
         print(f"{c['claim']} {c['city']}: {len(c['homes'])} homes, {ticks} ticked, internal_sufficient={c['internal_sufficient']}, used_external={c['used_external']}")
         if "verified_home" in c:
             v = c["verified_home"]
-            print(f"   verified {v['home_id']}: ${v['quote']['quote_per_day']}/day, markup ${v['quote']['markup_monthly']}/mo; submit now={v['submit_check_now']['passed']}, with contact+approvals={v['submit_check_if_contact_set_and_both_approved']['passed']}")
+            print(f"   verified {v['home_id']}: ${v['quote']['quote_per_day']}/day, markup ${v['quote']['markup_monthly']}/mo; submit now={v['submit_check_now']['passed']}, with contact+approvals={v['submit_check_if_contact_set_and_approved']['passed']}")
     print("gate:", r["gate_probes"])
     print("any live switch on:", any(r["live"].values()))
     return 0

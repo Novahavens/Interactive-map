@@ -1,12 +1,15 @@
-"""Builds the Slack approval card for William and Lou (Block Kit JSON).
+"""Builds the Slack approval card for the configured approvers (Block Kit JSON).
 
-Both must approve. Each person gets the same card; each button press is
-recorded with who pressed it, and submit unlocks only when every person in
-approvals.nearsite_required has pressed Approve on the same batch id.
+Who must approve is config approvals.nearsite_required (see approvals.py).
+Each approver gets the same card; each button press is recorded with who
+pressed it, and submit unlocks only when every person in that list has
+pressed Approve on the same batch id.
 The card is built here and posted by the approval agent only when
 live.slack_posts is on. In dry runs it is written to a file.
 """
 from __future__ import annotations
+
+from . import approvals as A
 
 
 def _claim_block(item: dict) -> list:
@@ -23,7 +26,7 @@ def _claim_block(item: dict) -> list:
 
 
 def build(batch_id: str, items: list[dict], cfg: dict) -> dict:
-    who = " and ".join(p["name"] for k, p in cfg["approvals"]["people"].items() if k in cfg["approvals"]["nearsite_required"])
+    who = A.names(cfg)
     total = sum(len(i["homes"]) for i in items)
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": "Claims ready to submit on Nearsite"}},
@@ -49,6 +52,6 @@ def approvals_complete(presses: list[dict], batch_id: str, cfg: dict) -> dict:
     for p in presses:
         if p.get("batch_id") == batch_id:
             latest[p["person"]] = p["action"]
-    need = cfg["approvals"]["nearsite_required"]
+    need = A.required(cfg)
     status = {person: ("approved" if latest.get(person) == "approve" else latest.get(person, "waiting")) for person in need}
-    return {"all_approved": all(v == "approved" for v in status.values()), "status": status}
+    return {"all_approved": bool(need) and all(v == "approved" for v in status.values()), "status": status}

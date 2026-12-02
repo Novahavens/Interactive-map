@@ -5,28 +5,26 @@ Hard problems (pets refused, too small, over budget) are returned as
 `blockers` so the claim panel can show them in red and the checker can stop
 them later, whatever the score.
 
-Weights (sum 100):
-  distance 30 · size fit 20 · margin 25 · pets 10 · availability 10 · needs 5
+Two models, picked by config `scoring.model`:
+
+- "evidence-v2" (default): the rubric in rubric.py, weighted from six months of closed claims
+  (distance 35 · size fit 25 · speed to send 15 · availability 10 · needs 10 · margin 5).
+  See docs/scoring-rubric.md.
+- "v1": the first hand-set weights, kept for comparison
+  (distance 30 · size fit 20 · margin 25 · pets 10 · availability 10 · needs 5).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
-
 from . import claims as C
 from . import pricing as P
+from . import rubric
+from .rubric import Scored  # one result type for both models
+
+__all__ = ["Scored", "score", "score_v1", "rank", "internal_sufficient", "shortlist", "model"]
 
 
-@dataclass
-class Scored:
-    home_id: str
-    source: str
-    score: float
-    reasons: list = field(default_factory=list)
-    blockers: list = field(default_factory=list)
-    to_confirm: list = field(default_factory=list)
-
-    def to_dict(self) -> dict:
-        return asdict(self)
+def model(cfg: dict) -> str:
+    return str((cfg.get("scoring") or {}).get("model") or rubric.VERSION)
 
 
 def _distance_points(mi: float | None) -> tuple[float, str]:
@@ -41,7 +39,8 @@ def _distance_points(mi: float | None) -> tuple[float, str]:
     return 2, f"{mi:.1f} mi (far)"
 
 
-def score(claim: dict, home: dict, cfg: dict) -> Scored:
+def score_v1(claim: dict, home: dict, cfg: dict) -> Scored:
+    """The first hand-set weights (distance 30, size 20, margin 25, pets 10, availability 10, needs 5)."""
     reasons: list[str] = []
     blockers: list[str] = []
     to_confirm: list[str] = []
@@ -115,19 +114,27 @@ def score(claim: dict, home: dict, cfg: dict) -> Scored:
     if any(w in desc for w in cfg["sourcing"]["avoid_keywords"]):
         blockers.append("looks like a management company (SOP: avoid unless nothing else)")
 
+    final = round(min(total, 100), 1)
     return Scored(
         home_id=str(home.get("home_id") or home.get("property_id") or home.get("id")),
         source=home.get("source") or "internal",
-        score=round(min(total, 100), 1),
+        score=final,
         reasons=reasons,
         blockers=blockers,
         to_confirm=to_confirm,
+        sort_key=(len(blockers) > 0, -final),
     )
+
+
+def score(claim: dict, home: dict, cfg: dict) -> Scored:
+    if model(cfg) == "v1":
+        return score_v1(claim, home, cfg)
+    return rubric.score(claim, home, cfg)
 
 
 def rank(claim: dict, homes: list[dict], cfg: dict) -> list[Scored]:
     scored = [score(claim, h, cfg) for h in homes]
-    scored.sort(key=lambda s: (len(s.blockers) > 0, -s.score))
+    scored.sort(key=lambda s: s.sort_key)
     return scored
 
 
@@ -149,5 +156,5 @@ def shortlist(claim: dict, internal: list[dict], external: list[dict], cfg: dict
         # with a blocker, wherever it came from (found in review of PR #29: blocked internal homes filled the list).
         used_external = True
         s_ext = rank(claim, external, cfg)
-        picked = sorted(s_int + s_ext, key=lambda s: (len(s.blockers) > 0, -s.score))[:target]
+        picked = sorted(s_int + s_ext, key=lambda s: s.sort_key)[:target]
     return {"internal_sufficient": sufficient, "used_external": used_external, "homes": picked}
