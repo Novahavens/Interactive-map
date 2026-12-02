@@ -11,8 +11,9 @@ export default function ApprovalPanel({ data, className }: { data: CockpitRespon
   const ready = data.homes.filter((h) => h.status === "ready").length;
   return (
     <div className={cn("flex flex-col gap-2 rounded-lg border border-line bg-surface p-3", className)} data-approval={a.allApproved ? "approved" : "waiting"}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="nh-eyebrow">Approve and submit</span>
+      {/* In the map's narrow rail the route drops under the heading instead of squeezing it onto two lines. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <span className="nh-eyebrow whitespace-nowrap">Approve and submit</span>
         {/* "Nearsite proposal" shows Nearsite's logo in place of the name. */}
         <span className="inline-flex items-center gap-1 text-[12px] text-muted" data-submit-route="">
           <BrandLabel text={submitRoute(data.source ?? "")} size={16} />
