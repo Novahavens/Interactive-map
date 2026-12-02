@@ -44,7 +44,9 @@ The goal: take searching out of the account managers' job. Every claim gets accu
 - None of the new database migrations is applied: the agent's tables, `20261201_map_agent_cockpit.sql` and `20261202_claim_search_switch.sql`.
 - The agent stays off until William has reviewed the scoring rubric.
 - The Nearsite submit through TinyFish is not built: it needs TinyFish connected and one sign-in to Nearsite.
-- The Slack approval handler and the listing-site browser extension are built and tested, and not deployed.
+- The Slack approval handler is built and tested, and not deployed.
+- *Send all* needs a newer browser extension than the one in this repository: the one here opens one listing at a time and does not take a batch yet.
+- The tables for who works a claim and for the comms log have no migration in this repository yet. Until they exist the cockpit shows the homes with no searcher and an empty log.
 
 ## Going live, in order
 

@@ -1,5 +1,7 @@
 -- NOT APPLIED. Hands-off claims cockpit (1 Dec 2026): read-only view of the agent's work on one claim for the map.
--- Needs the agent's tables first (nearsite-agent migrations 002 and 003: agent_state, agent_comms, agent_assignments).
+-- Reads the agent's tables: agent_state (nearsite-agent migration 002) and, when they exist, agent_assignments and
+-- agent_comms (a later agent migration). Before agent_state exists it answers "not found"; without the other two
+-- the homes still show, with no searcher and an empty comms log.
 -- Apply only after Will and Virginia approve the go-live and Fuzz says go. The map shows nothing from it until
 -- MAP_FEATURES names "cockpit" ("all" leaves it off).
 --
@@ -22,6 +24,9 @@ begin
     return jsonb_build_object('ok', true, 'found', false);
   end if;
 
+  -- Before the agent's tables exist there is nothing to show: answer "not found", never an error.
+  if to_regclass('public.agent_state') is null then return jsonb_build_object('ok', true, 'found', false); end if;
+
   -- The agent keys claims '<source>:<ref>'; the map knows the Monday item. Reuse map_claim_refs to get there.
   select s.claim_id, s.state into v_id, v_state
     from public.map_claim_refs(p_secret, p_claim_item_id) r
@@ -30,12 +35,19 @@ begin
    limit 1;
   if v_id is null then return jsonb_build_object('ok', true, 'found', false); end if;
 
-  select a.source, a.searcher into v_source, v_searcher from public.agent_assignments a where a.claim_id = v_id;
-
-  select jsonb_agg(jsonb_build_object('at', c.at, 'home_key', c.home_key, 'channel', c.channel, 'direction', c.direction,
-                                      'actor', c.actor, 'summary', c.summary, 'body', c.body) order by c.at)
-    into v_comms
-    from (select * from public.agent_comms where claim_id = v_id order by at desc limit 200) c;
+  -- Who works the claim and the comms log live in two more agent tables. Their migration is separate, so read
+  -- them only when they exist: without them the homes still show, with no searcher and an empty log.
+  if to_regclass('public.agent_assignments') is not null then
+    execute 'select a.source, a.searcher from public.agent_assignments a where a.claim_id = $1'
+       into v_source, v_searcher using v_id;
+  end if;
+  if to_regclass('public.agent_comms') is not null then
+    execute $q$
+      select jsonb_agg(jsonb_build_object('at', c.at, 'home_key', c.home_key, 'channel', c.channel, 'direction', c.direction,
+                                          'actor', c.actor, 'summary', c.summary, 'body', c.body) order by c.at)
+        from (select * from public.agent_comms where claim_id = $1 order by at desc limit 200) c
+    $q$ into v_comms using v_id;
+  end if;
 
   return jsonb_build_object(
     'ok', true,
