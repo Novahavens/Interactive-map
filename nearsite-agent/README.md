@@ -19,11 +19,11 @@ While `pricing._example` is true the checker refuses every outreach, call and su
 | `skills/` | 9 skills: nearsite-orchestrator, claim-intake, home-sourcing, landlord-outreach, verification-call, submission-checker, nearsite-submit, email-submission, approval-and-reporting |
 | `agents/` | orchestrator + 8 sub-agents (checker-agent has no write tools) |
 | `hooks/hooks.json`, `hooks/live_gate.py` | PreToolUse live gate on `mcp__.*`, Bash and file edits |
-| `lib/nearsite_core/` | engine: pricing, scoring (evidence rubric in `rubric.py`, see `docs/scoring-rubric.md`), checker, payloads, templates, messages, slack_card, state, tickets, config |
+| `lib/nearsite_core/` | engine: pricing, scoring (evidence rubric in `rubric.py`, see `docs/scoring-rubric.md`), checker, payloads, templates, messages, slack_card, state, tickets, config, search_switch |
 | `scripts/ns.py` | JSON CLI the skills call |
 | `scripts/dry_run.py` | offline end-to-end run on fixtures |
 | `fixtures/claims.json` | fictional requests 90001-90003 + synthetic landlord answers (no real client data) |
-| `tests/` | pytest suite (engine, gate, harness, LangGraph runtime, router; Postgres tests run when `NEARSITE_TEST_PG` is set) |
+| `tests/` | pytest suite (engine, gate, harness, LangGraph runtime, router, search switch; Postgres tests run when `NEARSITE_TEST_PG` is set) |
 | `migrations/001_*.sql`, `002_harness_state.sql` | NOT applied (approvals, outreach channels, harness state, inbox read by the map) |
 | `extension/` | MV3 messenger bridge, unpublished, selectors unverified |
 | `config/agent-config.json` | every live switch `false`; example pricing (see above) |
@@ -39,6 +39,17 @@ bash scripts/verify_all.sh          # everything, including the node tests
 ```
 
 CI (`.github/workflows/ci.yml`, job *agent*) runs all of it on every pull request, with a throwaway Postgres for the checkpointer tests.
+
+## Search switch
+
+A person decides when the agent starts on a claim. In the map each claim has a **Search furnished homes** switch, off to begin with.
+
+- **Off** (or no row, or the switch can't be read): the harness hands out no work for the claim. No search of our homes or outside sites, no landlord text, follow-up or call, no submission. The claim shows `hold: waiting_for_switch` and waits for "someone to turn on Search furnished homes in the map".
+- **On**: the claim runs as before and stops at the approval step.
+- **Off again**: work not yet handed to an agent is held. Work already handed over is not recalled. A landlord's STOP is still honoured.
+- Config: `require_search_switch` (default `true`). Only an explicit `false` removes the requirement.
+- The switch lives in the map's table `claim_search_switch`, keyed by the agent's claim id (`nearsite:90003`, `monday:1234567890`). The migration is `supabase/migrations/20261202_claim_search_switch.sql` and is **NOT applied**. Until it is, the production runtime can't read the switch, so every claim waits.
+- The runtime reads the switch each time a claim is started or resumed (`search_switch.pg_reader`; `SupabaseStore.search_switches` over REST). Reads need no live switch. The agent never writes it: the live gate blocks any write to the table and any call of `map_search_switch_set`.
 
 ## Live gate
 
