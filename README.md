@@ -66,7 +66,7 @@ Checked on 3 Dec 2026 against `main` (`f6ae94d`) and the live `/api/health`, whi
 | Claims-agent step on the map (`agentGraph`) | ⏸ Built, **off**. Migration **not applied** | `MAP_FEATURES` + migration |
 | Hands-off cockpit and *Search furnished homes* (`cockpit`) | ⏸ Built, **off**. Two migrations **not applied** | `MAP_FEATURES` names `cockpit` (`all` leaves it off) + migrations |
 | Nearsite submit through TinyFish | 🚧 **Not built** | — |
-| Messenger extension (Message landlord, Send all) | 🚧 Unpublished. Site boxes not yet checked in a signed-in Chrome | Load unpacked; not on the Chrome Web Store |
+| Messenger extension (Message landlord, Send all) | 🚧 Unpublished. Site boxes not yet checked in a signed-in Chrome. **Send all has no batch handler in the bundled extension yet**, so it does not work | Load unpacked; not on the Chrome Web Store |
 | Slack approval card | 🚧 Built and tested, **not deployed** | Owner's go-live |
 | Road miles for *Distance to Loss* | 🚧 Draft [PR #35](https://github.com/Novahavens/Interactive-map/pull/35). Its migration is already in the live database ([see below](#-database-status)) | Not merged |
 
@@ -314,7 +314,7 @@ Our own database comes first. Outside sources fill the gap, and the map names wh
 | 4 | **A landlord's reply** | Fills in a missing Furnished Finder address. Paste the reply into the outside panel | `POST /api/outside/[listingId]/landlord-reply` | `outside` | ⏸ Off |
 | 5 | **Owner phone lookup** | A phone number for a property that has none | Your phone-lookup webhook (`MAP_PHONE_URL`, optional `MAP_PHONE_TOKEN`). Its provider is not named in this repository | `findPhone` | ⏸ Off |
 | 6 | **Listing messages** | A drafted message in the listing's own messenger | The **Messenger extension** (Chrome, unpublished) opens the listing beside the map and fills the box. It never presses Send | — | 🚧 Not published |
-| 7 | **Send all** | One tap sends the drafted site messages for a batch of listings with no number. Furnished Finder and Zillow only; up to 10 per batch | The same extension. The extension only fills the boxes until sending is turned on after go-live | `cockpit` | ⏸ Off |
+| 7 | **Send all** | One tap would send the drafted site messages for a batch of listings with no number. Furnished Finder and Zillow only; up to 10 per batch | The same extension. **Not working yet:** the bundled extension has no batch handler, so every batch gets an error. Sending also stays off until go-live | `cockpit` | ⏸ Off, not working |
 | 8 | **Address search** | Autocomplete for the loss address and the edit form | Google Places (New) and Maps JavaScript | always | ✅ Live |
 
 ### How the outside search is ordered
@@ -477,7 +477,7 @@ Nothing is submitted without the approval and a one-time ticket.
 
 - **Search furnished homes**: the claim's switch, and who turned it on and when.
 - **Assigned homes**, each with a status (*Suggested*, *Assigned*, *Site message ready*, *Texted, waiting*, *Replied*, *Replied with number*, *Called, checking*, *Verified by call*, *Ready to approve*, *Submitted*, *Declined*, *Dropped*, *Needs you*) and a contact ladder: text, reply with a number, call, verified.
-- **Send all**, for the site messages that are ready. Shows what was left out and why.
+- **Send all**, for the site messages that are ready. Shows what was left out and why. The button is built, but it does not work yet: the bundled extension has no batch handler.
 - **Comms log**: every text, site message, reply, call, note and approval, newest last. Each line carries the logo of the service it ran on (Quo, Furnished Finder, Zillow).
 - **Approval**: where William's approval stands for the claim.
 
@@ -509,7 +509,7 @@ From the flow doc. One step at a time, each one watched before the next. The own
 3. Turn on searching and ranking. Reads only, and only for claims whose switch is on.
 4. Turn on texts from William's line.
 5. Turn on Sona calls, only to landlords who agreed.
-6. Turn on *Send all* for listing-site messages.
+6. Add the extension's batch handler, then turn on *Send all* for listing-site messages.
 7. Turn on the Slack approval card.
 8. Turn on submitting.
 
@@ -517,7 +517,7 @@ From the flow doc. One step at a time, each one watched before the next. The own
 
 ## ⚖️ How homes are ranked
 
-Used by the claims agent and by the map's *Best match* sort. Every home gets a score out of 100, from six parts:
+The claims agent ranks homes with this rubric. Every home gets a score out of 100, from six parts. The map's *Best match* sort is different: it shows the matcher's scores from the database (`map_claim_scores`), which are not this rubric.
 
 | Part | Weight | In short |
 |---|---|---|
@@ -976,7 +976,7 @@ One rule, in the database (`map_status_reason`, migration `20261022_map_status.s
 | The cockpit doesn't appear on a claim | `cockpit` not named in `MAP_FEATURES` (`all` doesn't include it), or its migrations aren't applied | Name `cockpit` only after the migrations are applied |
 | The *Search furnished homes* switch can't be changed (502) | The switch's migration (`20261202`) isn't applied | Expected until it is applied |
 | **Message landlord** copies the draft instead of opening the listing | The messenger extension isn't installed, or `NEXT_PUBLIC_NH_EXTENSION_ID` isn't set | Load the extension (Chrome, Developer mode, Load unpacked), set the id, redeploy |
-| **Send all** says the extension didn't answer | The extension isn't installed or loaded in this Chrome | Load it and reload the map |
+| **Send all** says the extension didn't answer | Either the extension isn't installed or loaded in this Chrome, or the bundled extension has no batch handler yet, so it answers every batch with an error | Load the extension and reload the map. If it is loaded and still fails, the batch handler is the missing piece; it is not built yet |
 | A Furnished Finder listing won't open in the extension | Cloudflare blocks the cloud browser and some signed-in sessions | Open it by hand in a signed-in Chrome, then check the site's box selectors |
 | *Find phone* shows off | `findPhone` not named in `MAP_FEATURES`, or `MAP_PHONE_URL` not set | Name it and set the URL, then redeploy |
 
