@@ -2,10 +2,11 @@
 
 import { memo } from "react";
 import { NO_MAP_LOCATION, outsideChips, sourceLabel, sourceLetter, type Chip } from "@/lib/chips";
-import { notFitText } from "@/lib/outside-pins";
+import { notFitText, sourceLogo } from "@/lib/outside-pins";
 import { hasPin, stretchOf } from "@/lib/result-sort";
 import type { MatchScore, OutsideHome } from "@/lib/types";
 import { cn, money, num, petsAllowed } from "@/lib/utils";
+import BrandLogo from "./BrandLogo";
 import type { HoverSource } from "./ResultRow";
 
 interface Props {
@@ -23,23 +24,29 @@ interface Props {
   onHover: (id: string | null, from?: HoverSource) => void;
 }
 
-/** The Z / F letter on an ink square, in the slot where our homes have their status dot. Dashed when the home has no pin. */
-function SourceLetter({ source, listOnly }: { source: string; listOnly: boolean }) {
+/**
+ * The listing site's logo, as on its pin, in the slot where our homes have their status dot; a site without a logo keeps
+ * its letter on an ink square. A home with no pin gets a dashed square, with the logo greyed out. Decoration: the
+ * row's name already says the site.
+ */
+function SourceMark({ source, listOnly }: { source: string; listOnly: boolean }) {
+  const logo = sourceLogo(source);
   return (
     <span
       aria-hidden="true"
+      data-source-mark=""
       className={cn(
         // 16px wide in a 9px slot, so names and chips line up with ResultRow's
-        "-mx-[3.5px] inline-flex size-[16px] flex-none items-center justify-center rounded-[4px] font-mono text-[10px] font-bold leading-none",
+        "-mx-[3.5px] inline-flex size-[16px] flex-none items-center justify-center overflow-hidden rounded-[4px] font-mono text-[10px] font-bold leading-none",
         listOnly ? "border border-dashed border-line2 bg-transparent text-muted" : "bg-ink text-surface",
       )}
     >
-      {sourceLetter(source)}
+      {logo ? <img src={logo} alt="" width={16} height={16} className={cn("block size-full rounded-[inherit]", listOnly && "opacity-60 grayscale")} /> : sourceLetter(source)}
     </span>
   );
 }
 
-/** Same line as StatusChips, plus the outlined "line" look of the source chip. */
+/** Same line as StatusChips, plus the outlined "line" look of the source chip, which shows the site's logo for its name. */
 function Chips({ chips }: { chips: Chip[] }) {
   if (chips.length === 0) return null;
   return (
@@ -51,7 +58,7 @@ function Chips({ chips }: { chips: Chip[] }) {
           data-chip={c.key}
           className={cn("nh-chip", c.line ? "nh-chip--line !border-line2 !text-ink" : `nh-chip--${c.tone}`, c.outline && "nh-chip--outline")}
         >
-          <span>{c.label}</span>
+          {c.brand ? <BrandLogo brand={c.brand} title={c.title ? `${c.label} · ${c.title}` : undefined} /> : <span>{c.label}</span>}
         </span>
       ))}
     </span>
@@ -66,7 +73,7 @@ function distanceText(home: OutsideHome, pinned: boolean): string {
 
 /**
  * A results-list row for a listing that is not in our database yet. A sibling of ResultRow: same size, hover,
- * selected and focus behaviour; the source letter stands where the status dot is. Memoised the same way.
+ * selected and focus behaviour; the site's logo stands where the status dot is. Memoised the same way.
  */
 export default memo(function OutsideRow({ home, score = null, selected, hovered, frv, why, onSelect, onHover }: Props) {
   const id = home.listingId;
@@ -118,7 +125,7 @@ export default memo(function OutsideRow({ home, score = null, selected, hovered,
         )}
       >
         <span className="flex w-full items-center gap-2.5">
-          <SourceLetter source={home.source} listOnly={!pinned} />
+          <SourceMark source={home.source} listOnly={!pinned} />
           <span className="flex min-w-0 flex-1 flex-col leading-tight">
             <span className="break-words font-medium max-lg:line-clamp-2 lg:truncate">{name}</span>
             <span className="text-[13px] text-muted max-lg:line-clamp-2 lg:truncate">{facts}</span>

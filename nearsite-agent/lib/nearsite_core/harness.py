@@ -11,6 +11,9 @@ Agents pick up work items, do them with their own tools behind the live gate, an
 back with `ingest(event)`. The next tick sees the new facts and moves on. Nothing here
 sends, posts or calls anything.
 
+Search switch (search_switch.py): while a person has not turned on "Search furnished homes"
+for a claim, every piece of work for it is held and the claim reads `waiting_for_switch`.
+
 Stores:
   LocalStore     JSON files in a folder (dry runs, tests)
   SupabaseStore  agent_state / agent_events / agent_work tables (migration 002); writes
@@ -29,6 +32,7 @@ from typing import Callable
 
 from . import config as CFG
 from . import graph as G
+from . import search_switch as SW
 
 MAX_MOVES_PER_TICK = 8
 TERMINAL_HOME = {n for n, v in G.HOME_NODES.items() if v.kind == "terminal"}
@@ -121,6 +125,11 @@ class SupabaseStore:
         if events:
             self.http("POST", "/rest/v1/agent_events", [{"claim_id": e.get("claim"), "home_key": e.get("home"), "kind": e["kind"], "event": e} for e in events])
 
+    def search_switches(self, keys: list) -> list[dict]:
+        """The map's claim_search_switch rows for these claims. A read: it needs no live switch, and the
+        store never writes that table (a person turns the switch on in the map)."""
+        return SW.rest_reader(self.http)(keys)
+
 
 # ================================================================ state helpers
 def _claim_view(c: dict) -> dict:
@@ -148,9 +157,11 @@ WORK_WORDS = {"parse_reply": "reading the landlord's reply", "source_homes": "fi
 SWITCH_WORDS = {"send_outreach": "texts", "send_follow_up": "texts", "place_call": "calls", "submit_claim": "Nearsite saves"}
 
 
-def _work_wait(kind: str, status: str) -> str:
+def _work_wait(kind: str, status: str, held_by: str | None = None) -> str:
     """What a person reads on the map while work waits (no internal names)."""
     what = WORK_WORDS.get(kind, kind.replace("_", " "))
+    if status == "held_switch_off" and held_by == SW.HELD_BY:
+        return f"{what}: waiting for {SW.WAIT_WORDS}"
     if status == "held_switch_off":
         return f"{what}: ready, held because {SWITCH_WORDS.get(kind, 'this step')} are switched off"
     if status == "blocked_by_checker":
@@ -169,34 +180,48 @@ def _work_id(claim_id: str, home_key: str | None, kind: str, seq: int) -> str:
 def _queue(state: dict, claim_id: str, home_key: str | None, edge: G.Edge, reason: str, seq: int, cfg: dict, env, now, events):
     wid = _work_id(claim_id, home_key, edge.work, seq)
     live = (edge.switch is None) or CFG.is_live(edge.switch, cfg, env)
-    want = "queued" if live else "held_switch_off"
+    # No work of any kind while a person has not turned on "Search furnished homes" for this claim.
+    searching = SW.is_on(state["claims"][claim_id], cfg)
+    want = "queued" if live and searching else "held_switch_off"
+    held_by = None if searching else SW.HELD_BY
     item = state["work"].get(wid)
-    if item and (item["status"] in ("in_progress", "done") or item["status"] == want):
+    if item and (item["status"] in ("in_progress", "done") or (item["status"], item.get("held_by")) == (want, held_by)):
         return item  # running or finished work is never re-queued; same status needs no change
-    # new work, or the switch changed since it was queued: (re)set its status
+    # new work, or a switch changed since it was queued: (re)set its status
     item = {"id": wid, "kind": edge.work, "claim_id": claim_id, "home_key": home_key, "status": want,
             "switch": edge.switch, "why": reason, "created_at": item["created_at"] if item else _iso(now),
             "agent": WORK_AGENT.get(edge.work)}
+    if held_by:
+        item["held_by"] = held_by
     if edge.work == "submit_claim" and state["claims"][claim_id]["claim"].get("source", "nearsite") != "nearsite":
         item["agent"] = "email-submission-agent"
     state["work"][wid] = item
-    events.append({"at": _iso(now), "kind": "work_" + want, "claim": claim_id, "home": home_key, "work": wid, "why": reason})
+    events.append({"at": _iso(now), "kind": "work_" + (SW.WAITING if held_by else want), "claim": claim_id, "home": home_key, "work": wid, "why": reason})
     return item
 
 
 # ================================================================ tick
-def tick(store, cfg: dict | None = None, now: datetime | None = None, env: dict | None = None) -> dict:
+def tick(store, cfg: dict | None = None, now: datetime | None = None, env: dict | None = None,
+         switch_reader: SW.Reader | None = None) -> dict:
+    """One pass. `switch_reader` reads the map's search switches (search_switch.pg_reader / rest_reader); a
+    store that can read them itself (SupabaseStore.search_switches) is used when none is given. With neither,
+    a claim's switch changes only through a `search_switch` event (dry runs and tests)."""
     with store.lock():
-        return _tick(store, cfg, now, env)
+        return _tick(store, cfg, now, env, switch_reader)
 
 
-def _tick(store, cfg, now, env) -> dict:
+def _tick(store, cfg, now, env, switch_reader=None) -> dict:
     cfg = cfg or CFG.load()
     now = now or datetime.now(timezone.utc)
     env = os.environ if env is None else env
     state = store.load()
     state["ticks"] = state.get("ticks", 0) + 1
-    events = advance(state, cfg, now, env)
+    reader = switch_reader or getattr(store, "search_switches", None)
+    events = []
+    if reader and SW.required(cfg):
+        # Read before every pass, so a switch a person just turned off holds this pass's work.
+        events = SW.refresh({k: c for k, c in state["claims"].items() if c["stage"] not in TERMINAL_CLAIM}, reader, now)
+    events += advance(state, cfg, now, env)
     state["graph_version"] = G.GRAPH_VERSION
     state["last_tick_at"] = _iso(now)
     store.save(state)
@@ -222,7 +247,7 @@ def _walk(kind: str, node_of: Callable[[], str], set_node: Callable[[str], None]
                 ok, why = e.guard(view, home, facts, cfg, now)
                 if ok and not done:
                     item = _queue(state, cid, hk, e, why, seq_fn(e, facts), cfg, env, now, events)
-                    waiting = waiting or _work_wait(e.work, item["status"])
+                    waiting = waiting or _work_wait(e.work, item["status"], item.get("held_by"))
                     if e.src == e.dst:
                         continue
                     break
@@ -273,6 +298,18 @@ def advance(state: dict, cfg: dict, now: datetime, env) -> list[dict]:
               lambda c=c: _claim_view(c), {}, lambda c=c: c["facts"],
               cid, None, state, cfg, now, env, events, TERMINAL_CLAIM,
               lambda e, f: f.get("sourcing_rounds", 0) if e.work == "source_homes" else f.get("submit_attempts", 0))
+        # The search switch: an unfinished claim nobody has turned on (or someone turned off) says so.
+        if c["stage"] not in TERMINAL_CLAIM and not SW.is_on(c, cfg):
+            c["hold"], c["waiting_on"] = SW.WAITING, SW.WAIT_WORDS
+        else:
+            c.pop("hold", None)
+
+    # work queued before the search switch went off is held too, whether or not its edge was tried again
+    for w in state["work"].values():
+        c = state["claims"].get(w["claim_id"])
+        if w["status"] == "queued" and c and not SW.is_on(c, cfg):
+            w["status"], w["held_by"] = "held_switch_off", SW.HELD_BY
+            events.append({"at": _iso(now), "kind": "work_" + SW.WAITING, "claim": w["claim_id"], "home": w["home_key"], "work": w["id"]})
 
     # mark work done once the thing it was for has moved on
     for w in state["work"].values():
@@ -390,6 +427,9 @@ def apply_event(state: dict, event: dict, now: datetime) -> dict:
         c["facts"]["submitted_homes"] = [str(x) for x in event["homes"]]
     elif k == "outcome":
         c["facts"]["outcome"] = event["result"]
+    elif k == SW.FACT:
+        # A person turned "Search furnished homes" on or off in the map: {"on": bool, "by", "at"}.
+        SW.remember(c, event)
     elif k in ("claim_new", "tick"):
         pass
     else:
@@ -405,7 +445,8 @@ def summary(state: dict) -> dict:
         counts: dict[str, int] = {}
         for h in c["homes"].values():
             counts[h["status"]] = counts.get(h["status"], 0) + 1
-        out["claims"][cid] = {"stage": c["stage"], "waiting_on": c.get("waiting_on"), "homes": counts}
+        out["claims"][cid] = {"stage": c["stage"], "waiting_on": c.get("waiting_on"), "homes": counts,
+                              **({"hold": c["hold"]} if c.get("hold") else {})}
     for w in state["work"].values():
         out["work"][w["status"]] = out["work"].get(w["status"], 0) + 1
     return out
@@ -421,16 +462,18 @@ def explain(store, claim_id: str) -> dict:
                      "path": [f"{e['from']} -> {e['to']} ({e['why']})" for e in h.get("history", [])]}
     work = [w for w in state["work"].values() if w["claim_id"] == str(claim_id) and w["status"] != "done"]
     return {"claim": claim_id, "stage": c["stage"], "label": G.CLAIM_NODES[c["stage"]].label, "waiting_on": c.get("waiting_on"),
+            "hold": c.get("hold"),
             "path": [f"{e['from']} -> {e['to']} ({e['why']})" for e in c.get("history", [])],
             "homes": homes, "open_work": work, "graph_version": state.get("graph_version")}
 
 
 def run_loop(store, ticks: int, interval_s: float = 0, cfg: dict | None = None, env: dict | None = None,
-             on_tick: Callable[[dict], None] | None = None, now_fn: Callable[[], datetime] | None = None) -> list[dict]:
+             on_tick: Callable[[dict], None] | None = None, now_fn: Callable[[], datetime] | None = None,
+             switch_reader: SW.Reader | None = None) -> list[dict]:
     """Ticks until nothing changes for two ticks in a row or `ticks` runs out."""
     results, quiet = [], 0
     for _ in range(ticks):
-        r = tick(store, cfg, now_fn() if now_fn else None, env)
+        r = tick(store, cfg, now_fn() if now_fn else None, env, switch_reader)
         results.append(r)
         if on_tick:
             on_tick(r)

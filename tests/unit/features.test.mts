@@ -23,9 +23,11 @@ test("a comma list turns on only the named features; case, spaces and unknown na
   assert.deepEqual(on("true"), []);
 });
 
-test("'all' names every feature", () => {
-  assert.deepEqual(on("all"), [...FEATURE_KEYS].sort());
-  assert.deepEqual(on("ALL, outside"), [...FEATURE_KEYS].sort());
+test("'all' names every feature except the hands-off cockpit, which must be named", () => {
+  const all = [...FEATURE_KEYS].filter((k) => k !== "cockpit").sort();
+  assert.deepEqual(on("all"), all);
+  assert.deepEqual(on("ALL, outside"), all);
+  assert.deepEqual(on("all, cockpit"), [...FEATURE_KEYS].sort());
 });
 
 test("chat and addOutside stay off without the webhook address and key", () => {

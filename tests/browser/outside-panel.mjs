@@ -38,6 +38,7 @@ const check = (name, ok, extra = "") => {
   if (!ok) failures.push(name);
 };
 const text = async (loc) => (await loc.innerText()).replace(/\s+/g, " ").trim();
+const imgLoaded = (loc) => loc.evaluate((i) => i.complete && i.naturalWidth > 0);
 
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
 
@@ -89,7 +90,12 @@ const shots = async (p, c, tag) => {
   const aside = z.locator('aside[aria-label="Property details"]');
   check("panel: same frame and label as the property panel", (await aside.count()) === 1);
   const zt = await text(z);
-  check("panel: source line and distance", zt.includes("From Zillow") && zt.includes("0.9 mi from the loss"), zt.slice(0, 120));
+  // "From Zillow": Zillow's logo stands where the name (and the Z square) was.
+  const from = z.locator("[data-outside-source]");
+  const zLogo = from.locator('img[data-brand="zillow"]');
+  check("panel: source chip reads From, then Zillow's logo, and distance", (await text(from)) === "From" && (await zLogo.count()) === 1 && (await imgLoaded(zLogo)) && zt.includes("0.9 mi from the loss"), zt.slice(0, 120));
+  check("panel: the logo is named Zillow for screen readers and on hover", (await zLogo.getAttribute("alt")) === "Zillow" && (await zLogo.getAttribute("title")) === "Zillow" && /- text: From\s*\n\s*- img "Zillow"/.test(await from.ariaSnapshot()), await from.ariaSnapshot());
+  check("panel: the source chip is no taller than before (17.5 px) with a 14 px logo", await from.evaluate((e) => e.getBoundingClientRect().height === 17.5 && e.querySelector("img").getBoundingClientRect().height === 14));
   check("panel: title is the address, as a heading", (await text(z.getByRole("heading", { level: 2 }))) === "4100 Sample Ave");
   check("panel: place, beds, baths and rent under the title", zt.includes("Tulsa, OK · 3 bd · 2 ba · $2,350/mo"));
   const facts = await text(z.locator('[aria-label="Key facts"]'));
@@ -97,18 +103,20 @@ const shots = async (p, c, tag) => {
   check("panel: availability and pets from the listing", zt.includes("From Dec 1") && zt.includes("Pets allowed"));
   check("panel: photo shown with alt text", (await z.locator('img[alt="Listing photo of 4100 Sample Ave"]').count()) === 1);
   check("panel: score slot inside Fit against this claim", (await z.locator("section", { hasText: "Fit against this claim" }).locator('[data-slot="score"]').count()) === 1);
-  const link = z.getByRole("link", { name: "Open on Zillow" });
+  const link = z.getByRole("link", { name: "Open on Zillow", exact: true });
+  check("panel: the link shows Open on, then Zillow's logo", (await text(link)) === "Open on" && (await imgLoaded(link.locator('img[data-brand="zillow"]'))));
   check("panel: Open on Zillow opens the listing in a new tab", (await link.getAttribute("href")) === "https://example.com/zillow/4100-sample-ave" && (await link.getAttribute("target")) === "_blank" && /noopener/.test(await link.getAttribute("rel")));
   check("panel: no area note on an exact home", !zt.includes("Area only"));
 
   const a = c("panel-area");
   const at = await text(a);
-  check("area home: From Furnished Finder", at.includes("From Furnished Finder"));
+  const fFrom = a.locator("[data-outside-source]");
+  check("area home: From, the key icon, then Furnished Finder (the name is kept; the icon is decoration)", (await text(fFrom)) === "From Furnished Finder" && (await imgLoaded(fFrom.locator('img[data-brand="furnished_finder"]'))) && (await fFrom.locator("img").getAttribute("alt")) === "" && (await fFrom.locator("img").getAttribute("aria-hidden")) === "true");
   check("area home: the area-only note, exact copy", at.includes("≈ Area only — the listing doesn't show the street"));
-  check("area home: Open on Furnished Finder", (await a.getByRole("link", { name: "Open on Furnished Finder" }).getAttribute("href")) === "https://example.com/ff/quiet-3br");
+  check("area home: Open on Furnished Finder", (await a.getByRole("link", { name: "Open on Furnished Finder", exact: true }).getAttribute("href")) === "https://example.com/ff/quiet-3br");
   check("area home: outreach line", at.includes("Asked Nov 25 · no reply yet"));
   check("area home: children slot rendered before Notes & links", (await a.locator('[data-slot="children"]').count()) === 1);
-  check("area home: no photo, no broken image", (await a.locator("img").count()) === 0);
+  check("area home: no photo, no broken image", (await a.locator("img:not([data-brand])").count()) === 0);
   check("area home: footer is blocked up front", (await a.locator("[data-outside-footer]").getAttribute("data-outside-footer")) === "blocked");
   check("area home: blocked message, exact copy", at.includes("Ask the landlord for the address first. We can't add a home without a street address."));
   check("area home: Add to claim is disabled", await a.getByRole("button", { name: "Add to claim" }).isDisabled());
@@ -130,6 +138,7 @@ const shots = async (p, c, tag) => {
   check("no claim: button disabled with the reason", (await c("panel-approx").getByRole("button", { name: "Add to claim" }).isDisabled()) && ap.includes("Pick a claim from Claims"));
   const bare = c("panel-bare");
   const bt = await text(bare);
+  check("unknown source: no logo, the plain label stays", (await text(bare.locator("[data-outside-source]"))) === "Outside listing" && (await bare.locator("[data-brand]").count()) === 0);
   check("unknown source: plain label, dashes, no unsafe link", bt.includes("Outside listing") && (await bare.locator('a[href^="javascript"]').count()) === 0 && bt.includes("No link on this listing."));
   check("adding off: the panel has no footer", (await bare.locator("[data-outside-footer]").count()) === 0);
 
@@ -257,6 +266,7 @@ const shots = async (p, c, tag) => {
 {
   const { ctx, p, c, posts } = await open("dark", { theme: "dark", reporter: "" });
   check("dark theme is on", (await p.evaluate(() => document.documentElement.getAttribute("data-theme"))) === "dark");
+  check("dark: every site logo on the panels has loaded", await p.locator("img[data-brand]").evaluateAll((imgs) => imgs.length >= 4 && imgs.every((i) => i.complete && i.naturalWidth > 0)));
   await c("foot-add").getByRole("button", { name: "Add to claim" }).click();
   await c("foot-add").getByRole("status").filter({ hasText: "On this claim" }).waitFor();
   check("no name remembered: body is exactly { listingId }", posts[0]?.raw === JSON.stringify({ listingId: id(1) }), posts[0]?.raw);

@@ -22,3 +22,12 @@ Merged to `main` in PR #26 on 26 Nov 2026 (`c23be26`). Every feature ships switc
 
 ## Step 6: switching on
 Env needed per feature is in the README ("Housing agent on the map") and `.10x/handoff.md`.
+
+## Hands-off cockpit (2 Dec 2026)
+
+The agreed flow is in `docs/HANDS-OFF-CLAIMS-FLOW.md`. In the code, all switched off:
+- The cockpit panel and the *Search furnished homes* switch sit under the claim brief, behind the `cockpit` switch (must be named; `all` leaves it off). The claims drawer marks claims whose search is off and can turn several on at once.
+- Logos stand in for the Nearsite, Zillow, Furnished Finder and Quo names. William is the only approver.
+- The agent ranks with the evidence rubric (`docs/scoring-rubric.md`) and obeys the per-claim search switch.
+
+Not applied or not built: the new database migrations, the Nearsite submit through TinyFish. The agent stays off until William has reviewed the rubric.

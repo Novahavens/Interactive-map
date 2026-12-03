@@ -2,7 +2,7 @@
 // lib/features.ts and reports the result in GET /api/health; the browser reads it with featuresOn()
 // (components/property/health.ts). Every feature is off unless MAP_FEATURES names it.
 
-export const FEATURE_KEYS = ["outside", "bestMatch", "chat", "addOutside", "submit", "mine", "nearsite", "findPhone", "templates", "agentGraph"] as const;
+export const FEATURE_KEYS = ["outside", "bestMatch", "chat", "addOutside", "submit", "mine", "nearsite", "findPhone", "templates", "agentGraph", "cockpit"] as const;
 
 export type FeatureKey = (typeof FEATURE_KEYS)[number];
 
@@ -17,6 +17,7 @@ export const NO_FEATURES: Readonly<Record<FeatureKey, boolean>> = Object.freeze(
   findPhone: false,
   templates: false,
   agentGraph: false,
+  cockpit: false,
 });
 
 /** What else must be set up before a named feature is really on. */
@@ -30,7 +31,10 @@ export interface FeatureNeeds {
 }
 
 // "mine" only filters claims the browser already has, so it needs nothing from the server.
-const NEEDS_SECRET: ReadonlySet<FeatureKey> = new Set(["outside", "bestMatch", "chat", "addOutside", "submit", "nearsite", "findPhone", "templates", "agentGraph"]);
+const NEEDS_SECRET: ReadonlySet<FeatureKey> = new Set(["outside", "bestMatch", "chat", "addOutside", "submit", "nearsite", "findPhone", "templates", "agentGraph", "cockpit"]);
+// Hands-off cockpit (1 Dec 2026): on only when MAP_FEATURES names it. "all" leaves it off, so a deploy with
+// MAP_FEATURES=all can't switch it on before Will and Virginia approve the go-live.
+const EXPLICIT_ONLY: ReadonlySet<FeatureKey> = new Set(["cockpit"]);
 const NEEDS_CHAT: ReadonlySet<FeatureKey> = new Set(["chat", "addOutside"]);
 const NEEDS_PHONE: ReadonlySet<FeatureKey> = new Set(["findPhone"]);
 
@@ -43,7 +47,7 @@ export function parseFeatures(raw: string | null | undefined, needs: FeatureNeed
   const all = named.has("all");
   const out: Record<FeatureKey, boolean> = { ...NO_FEATURES };
   for (const key of FEATURE_KEYS) {
-    if (!all && !named.has(key.toLowerCase())) continue;
+    if (!named.has(key.toLowerCase()) && (!all || EXPLICIT_ONLY.has(key))) continue;
     if (NEEDS_SECRET.has(key) && !needs.secret) continue;
     if (NEEDS_CHAT.has(key) && !needs.chat) continue;
     if (NEEDS_PHONE.has(key) && !needs.phone) continue;

@@ -10,6 +10,8 @@ import type { ActiveClaim, ActiveClaimsResponse, ApiError, NearsiteClaim } from 
 import { NO_FEATURES } from "@/lib/feature-keys";
 import { NAME_KEY, SCOPE_KEY, filterByScope, firstName, initialScope, showingLine, tidyName, type ClaimsScope } from "@/lib/mine";
 import { cn, dateShort, num } from "@/lib/utils";
+import BrandLogo from "./BrandLogo";
+import { SearchSwitchBadge, SearchSwitchBulk, useSearchSwitches } from "./cockpit/SearchSwitch";
 import NearsiteList, { useNearsiteClaims } from "./NearsiteList";
 import { featuresOn } from "./property/health";
 import { readReporterName } from "./property/ReportBadLink";
@@ -75,7 +77,7 @@ const store = {
  *
  * Housing-agent features, each behind its own flag (GET /api/health); with both off the drawer is as before:
  *  - `mine`: a Mine | All control, filtering by the name remembered on this device against the account manager.
- *  - `nearsite`: tabs Claims | Nearsite; the Nearsite tab lists the open Nearsite claims (NearsiteList).
+ *  - `nearsite`: tabs Claims | Nearsite (its logo); the Nearsite tab lists the open Nearsite claims (NearsiteList).
  */
 export default function ActiveClaimsDrawer({ open, onOpenChange, selectedId, onSelect, onCount, onSelectNearsite, refreshKey }: Props) {
   const [claims, setClaims] = useState<ActiveClaim[] | null>(null);
@@ -180,6 +182,9 @@ export default function ActiveClaimsDrawer({ open, onOpenChange, selectedId, onS
     () => (claims ? filterByScope(claims, mineOn ? scope : "all", name, (c) => c.accountManager) : null),
     [claims, mineOn, scope, name],
   );
+  // Feature `cockpit`: which claims still have "Search furnished homes" off. Read only while the drawer is open.
+  const switchIds = useMemo(() => (open && features.cockpit ? (shownClaims ?? []).map((c) => c.id) : []), [open, features.cockpit, shownClaims]);
+  const switches = useSearchSwitches(switchIds);
   const shownNearsite = useMemo(
     () => (nearsite.claims ? filterByScope(nearsite.claims, mineOn ? scope : "all", name, (c) => c.assignedTo, { unowned: true }).length : 0),
     [nearsite.claims, mineOn, scope, name],
@@ -341,6 +346,9 @@ export default function ActiveClaimsDrawer({ open, onOpenChange, selectedId, onS
           {error}
         </div>
       )}
+      {switches.enabled && switches.offIds.length > 0 && (
+        <SearchSwitchBulk claimIds={switches.offIds} onChange={switches.apply} className="border-b border-line px-3 py-2" />
+      )}
       <CommandList className="nh-scroll max-h-none flex-1 p-1.5">
         {shownClaims === null ? (
           <div className="flex items-center justify-center gap-2 py-8 text-[13px] text-muted">
@@ -382,6 +390,7 @@ export default function ActiveClaimsDrawer({ open, onOpenChange, selectedId, onS
                   </span>
                 </span>
                 <span className="flex shrink-0 flex-col items-end gap-1">
+                  {switches.enabled && <SearchSwitchBadge state={switches.claims[c.id]} />}
                   <span
                     className="inline-flex h-5 items-center rounded-full border border-line px-2 text-[11px] font-medium text-ink"
                     title="Options already on this claim"
@@ -431,7 +440,8 @@ export default function ActiveClaimsDrawer({ open, onOpenChange, selectedId, onS
                 Claims {claims && <span className={TAB_COUNT}>{claims.length}</span>}
               </TabsTrigger>
               <TabsTrigger value="nearsite" className={TAB_TRIGGER}>
-                Nearsite {nearsite.claims && <span className={TAB_COUNT}>{nearsite.claims.length}</span>}
+                {/* Nearsite's own logo is the tab's label; the tab is still called "Nearsite". */}
+                <BrandLogo brand="nearsite" size={18} /> {nearsite.claims && <span className={TAB_COUNT}>{nearsite.claims.length}</span>}
               </TabsTrigger>
             </TabsList>
             {toolbar}

@@ -12,6 +12,8 @@
     "supabase_writes": false,
     "n8n_changes": false
   },
+  "require_search_switch": true,
+  "_require_search_switch_note": "true: a claim waits (waiting_for_switch) until a person turns on Search furnished homes for it in the map. No search, no landlord text or call and no submission before that, and an unreadable switch counts as off. Only an explicit false removes the requirement.",
   "sourcing": {
     "target_homes": 20,
     "internal_sufficient_count": 5,

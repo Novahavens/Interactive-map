@@ -122,5 +122,9 @@ jobs:
       - run: node --test tests/db/migration.test.mjs
         env:
           PGLITE_DIR: ${{ runner.temp }}/deps
+      - name: The map's search switch migration (in-memory Postgres; the agent reads this table)
+        run: node --test tests/db/search_switch.test.mjs
+        env:
+          PGLITE_DIR: ${{ runner.temp }}/deps
       - name: Dry run on the fictional fixtures (nothing sent)
         run: python scripts/dry_run.py --out "$RUNNER_TEMP/dry-run"

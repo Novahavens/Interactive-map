@@ -25,6 +25,7 @@ import { bestMatchAvailable, effectiveSort, itemId, noLocationStart, sortResults
 import { useAgentChat } from "@/lib/use-agent-chat";
 import AgentBubble from "./AgentBubble";
 import AgentChat from "./AgentChat";
+import BrandLogo from "./BrandLogo";
 import MatchScore from "./MatchScore";
 import OutsidePanel from "./OutsidePanel";
 import OutsideRow, { NoLocationDivider } from "./OutsideRow";
@@ -35,6 +36,8 @@ import { useEditSession, type SavedOutcome } from "./property/edit-session";
 import { STATUS_ORDER, asMapStatus, passesFilters, type MapStatus, type PinFilters } from "@/lib/status";
 import ClaimBrief, { claimGlance } from "./ClaimBrief";
 import ClaimAgentLine from "./ClaimAgentLine";
+import ClaimCockpit from "./cockpit/ClaimCockpit";
+import SearchSwitch from "./cockpit/SearchSwitch";
 import { agentClaimFor, agentPollDelay, homeStep, type AgentState } from "@/lib/agent-graph";
 import ResultsSheet, { type SheetSnap } from "./ResultsSheet";
 import MapKey from "./MapKey";
@@ -757,6 +760,17 @@ export default function MapApp({ claimId: initialClaimId, apiKey, mapId }: Props
         <ClaimAgentLine state={agentState} send={sendAgent} />
       </div>
     );
+  // Hands-off cockpit (flag `cockpit`), for the open work item. The search switch comes first: nothing is searched
+  // and no landlord is contacted for the claim until a person turns it on. Under it, what the agent has done on
+  // the claim (it draws nothing until the agent has the claim).
+  const cockpitBlock = () =>
+    features.cockpit &&
+    workId && (
+      <div className="flex flex-col gap-3 border-b border-line p-3" data-cockpit>
+        <SearchSwitch key={workId} claimId={workId} />
+        <ClaimCockpit claimId={workId} />
+      </div>
+    );
   const needsBlock = (touch: boolean) =>
     claim && (
       <div className="flex flex-col gap-2 border-b border-line p-3">
@@ -890,6 +904,7 @@ export default function MapApp({ claimId: initialClaimId, apiKey, mapId }: Props
         {controlsBlock(false)}
         {needsBlock(false)}
         {agentBlock()}
+        {cockpitBlock()}
       </div>
 
       <div className="flex min-h-0 flex-col">
@@ -990,8 +1005,8 @@ export default function MapApp({ claimId: initialClaimId, apiKey, mapId }: Props
             <>
               <span className="hidden text-line2 sm:inline">/</span>
               <span className="truncate font-medium">{nearsite.title}</span>
-              <span className="hidden shrink-0 rounded px-1.5 py-px font-mono text-[11px] text-muted sm:inline" style={{ border: "1px solid var(--line)" }}>
-                Nearsite
+              <span className="hidden shrink-0 items-center rounded px-1.5 py-px text-muted sm:inline-flex" style={{ border: "1px solid var(--line)" }} data-claim-source="nearsite">
+                <BrandLogo brand="nearsite" size={16} />
               </span>
             </>
           )}
@@ -1228,6 +1243,7 @@ export default function MapApp({ claimId: initialClaimId, apiKey, mapId }: Props
                 {controlsBlock(true)}
                 {needsBlock(true)}
                 {agentBlock()}
+        {cockpitBlock()}
               </>
             }
             rows={resultRows}

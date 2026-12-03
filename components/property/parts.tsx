@@ -37,7 +37,7 @@ export function Row({ k, v }: { k: string; v: string }) {
   );
 }
 
-export function LinkChip({ href, icon, label, struck }: { href: string; icon: React.ReactNode; label: string; struck?: boolean }) {
+export function LinkChip({ href, icon, label, struck }: { href: string; icon: React.ReactNode; label: React.ReactNode; struck?: boolean }) {
   return (
     <a
       href={href}

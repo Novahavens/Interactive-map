@@ -389,6 +389,7 @@ GATES = {
     "switch_quo_calls": "Live switch quo_calls is on",
     "switch_nearsite_writes": "Live switch nearsite_writes is on",
     "human_resolve": "A person decides what happens to a home the agent couldn't finish",
+    "search_switch": "A person turned on Search furnished homes for the claim in the map (every kind of work waits for it)",
 }
 
 

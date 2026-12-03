@@ -321,9 +321,11 @@ sequenceDiagram
 │       ├── properties/[id]/{find-phone,outreach}/                 # housing agent: phone lookup, outreach line
 │       ├── claims/active/route.ts              # GET  claims waiting on options (drawer)
 │       ├── claims/nearsite/route.ts            # GET  housing agent: Nearsite claims tab
+│       ├── claims/search-switch/route.ts       # GET · POST  "Search furnished homes" for a list of claims
 │       ├── claim/[claimId]/route.ts            # GET  loss address, needs, attached options
 │       ├── claim/[claimId]/summary/route.ts    # GET  summary preview · POST log it on the claim
 │       ├── claim/[claimId]/{outside,scores,submit-status,ask,add-outside}/   # housing agent
+│       ├── claim/[claimId]/search-switch/route.ts   # GET · POST  "Search furnished homes" for one claim
 │       ├── claim/add/route.ts                  # POST attach a property (Monday sub-item)
 │       └── quo/{webhook,setup,backfill}/       # Quo contact log
 │   └── dev/                                    # component preview pages for the browser tests (404 in production)
@@ -341,6 +343,7 @@ sequenceDiagram
 │   ├── OutsidePanel.tsx · OutsideRow.tsx · map/outside-pin.ts   # outside homes (switch: outside)
 │   ├── SortToggle.tsx · MatchScore.tsx            # Best match / Nearest (switch: bestMatch)
 │   ├── NearsiteList.tsx                           # Nearsite tab in the claims drawer (switch: nearsite)
+│   ├── cockpit/SearchSwitch.tsx                   # "Search furnished homes": per-claim switch, list badge, bulk control (switch: cockpit)
 │   ├── property/                 # panel parts: edit form, availability pill, Quo, Owner said, Find phone, templates, submit status
 │   └── ui/                       # shadcn/ui: sheet, dialog, command, button, tabs, toggle, tooltip, popover, badge, …
 ├── lib/
@@ -353,6 +356,7 @@ sequenceDiagram
 │   ├── feature-keys.ts · features.ts   # housing agent switches (MAP_FEATURES), read once through /api/health
 │   ├── map-agent.ts · agent-chat.ts    # housing agent: database mappers, the Search Chat and add-outside calls (server only)
 │   ├── result-sort.ts · outside-pins.ts · mine.ts · submit-status.ts · text-templates.ts   # pure rules behind each switch
+│   ├── search-switch.ts · search-switch-server.ts   # "Search furnished homes": strict reading of the database's answer and the words on screen; the two database calls
 │   ├── supabase.ts · google.ts · types.ts · utils.ts · useTheme.ts
 ├── supabase/                     # edge functions (property-locate, used-before-sync, landlord-webhook) + migrations
 ├── docs/                         # PRD, build plan, QUO-INTEGRATION.md (Quo), LISTING-EDITS.md (edits + availability pill), screenshots
@@ -390,6 +394,8 @@ sequenceDiagram
 | `GET /api/claims/nearsite?fresh=1` | Housing agent (`nearsite`). Claims on the Nearsite Claims board, 60 s cache | `map_nearsite_claims` |
 | `GET\|POST /api/properties/[id]/find-phone` | Housing agent (`findPhone`). GET the latest saved lookup (90 days); POST runs one (5 per IP per hour, 200 a day) | Phone lookup webhook (`MAP_PHONE_URL`) + `map_phone_lookup_*` |
 | `GET /api/properties/[id]/outreach` | Housing agent (`templates`). The outreach line under the text templates | `map_outreach_status` |
+| `GET\|POST /api/claim/[claimId]/search-switch` | Housing agent (`cockpit`). The claim's *Search furnished homes* switch: `{ enabled, on, by, at }`. POST `{ on, by }` turns it on (a name is needed) or off; 30 changes per IP per 10 min. Never cached | `map_search_switch_get` / `_set` (migration **not applied**) |
+| `GET\|POST /api/claims/search-switch` | Housing agent (`cockpit`). The same switch for a list: GET `?ids=a,b,c` (up to 200 claims), POST `{ ids, on, by }` (up to 50; 10 per IP per 10 min). Answers `{ enabled, claims: { id: { on, by, at } } }` | `map_search_switch_get` / `_set` |
 
 Each housing agent route answers `{ "enabled": false, … }` (or `state: "off"`, or 503 `feature_off` for add-outside) while its switch is off.
 
@@ -540,6 +546,7 @@ https://nova-havens-map.vercel.app/?claimId={claim item id}
 | `MONDAY_API_TOKEN` | Server only (Vercel *Sensitive*) | Rotate in Monday → Developers if it leaks, update Vercel, redeploy. |
 | `SUPABASE_KEY` | Server only | Table is RLS-locked; functions are `SECURITY DEFINER`. Hardening option: service-role key + revoke `anon`. |
 | Summary email | Searcher's own mailbox | Built server-side from Monday + Supabase; owner contacts excluded; preview rendered in a sandboxed frame. |
+| *Search furnished homes* switch (off: needs `cockpit`) | Anyone with the link can see whether a claim's search is on and who turned it on, and can turn it on or off | The `cockpit` switch (must be named; `all` leaves it off); the database functions need the server secret; 30 changes per device per 10 minutes (10 for the bulk control); every change is kept with a name and a time. The name is the one the device remembers, not a login. Turning it on only lets the agent start: nothing is submitted without William's approval |
 | Housing agent (switched off by default) | Anyone with the link can read outside homes, scores, submit status, the Nearsite list and a saved phone lookup; can ask the agent to search and add an outside home to a claim; can start a phone lookup | Each switch in `MAP_FEATURES`; the database functions need the server secret; per-device limits (ask and add: 30 per 10 minutes; phone lookup: 5 per hour, 200 a day overall); the agent's own daily search budget; agent words are cleaned of phone numbers and email addresses before they reach the screen |
 
 ### How a property gets its dot colour
@@ -666,8 +673,14 @@ The map can show the housing agent's work for the open claim: homes from outside
 | `findPhone` | *Find phone* when a property has no number | `MAP_PHONE_URL` (optional `MAP_PHONE_TOKEN`) |
 | `templates` | Text templates and the outreach line | `MAP_EDIT_SECRET` |
 | `agentGraph` | The claims agent's step for the claim (under the brief, with *Submit for approval* once a home is ready) and for each home (*Use this home* / *Not this one*, *Message landlord*, *Hand back to agent*) | `MAP_EDIT_SECRET`, the agent's tables (`nearsite-agent/migrations/002_harness_state.sql`) and `supabase/migrations/20261127_agent_graph.sql`; optional `NEXT_PUBLIC_NH_EXTENSION_ID` for *Message landlord* |
+| `cockpit` | The hands-off cockpit under the claim brief: *Search furnished homes* (a switch a person turns on before the agent searches for homes or texts a landlord, see below), then the homes the agent assigned, where each landlord is on the contact ladder, the comms log and William's approval. Must be named: `all` leaves it off | `MAP_EDIT_SECRET`, the agent's tables, and the migrations `20261201_map_agent_cockpit.sql` and `20261202_claim_search_switch.sql` (**none applied**). The whole flow is written up in [docs/HANDS-OFF-CLAIMS-FLOW.md](docs/HANDS-OFF-CLAIMS-FLOW.md) |
 
-`MAP_FEATURES=all` turns every switch on; a comma list turns on only those named. `/api/health` reports which switches are on (`features`), and the page reads that one response.
+`MAP_FEATURES=all` turns every switch on except `cockpit`; a comma list turns on only those named. `/api/health` reports which switches are on (`features`), and the page reads that one response.
+
+**Search furnished homes (per-claim switch, not live).** Claims arrive at any hour, so a person decides when the search and the landlord texts start. Each claim has a switch, off to begin with. While it is off the agent searches nothing and contacts no landlord for that claim. Turning it on asks once (*Start the search and landlord texts for this claim?*), records who and when, and lets the agent run: our homes, then Furnished Finder and Zillow, landlord texts and checks. It stops at the approval step; William approves before anything is submitted. Turning it off pauses the agent on that claim. The claims list can show *Search off* and turn several claims on at once.
+- The switch is built and tested (`components/cockpit/SearchSwitch.tsx`, preview at `/dev/search-switch`) but **not yet placed in the map**, so nobody sees it.
+- Its database migration, `supabase/migrations/20261202_claim_search_switch.sql`, is **written but not applied**. It adds one table and three functions and changes nothing that exists; rollback statements are in its header, and `tests/sql/search-switch-rollback.sql` is the check to run when it is applied.
+- The agent obeys it through `require_search_switch` in its config (on by default). If the switch cannot be read, the agent treats it as off.
 
 **Claims agent (`agentGraph`).** The map is the agent's cockpit: it reads where the agent has the claim (`GET /api/claim/:id/agent`, via `map_agent_state`) and records what a person decides (`POST /api/claim/:id/agent/event`, via `map_agent_event`, which only inserts into `agent_inbox`). Nothing is sent from the map: the agent picks the decision up, and every outward step (texts, calls, Slack, Nearsite) has its own switch in the agent, all off. *Submit for approval* only asks; William and Lou still approve in Slack before anything goes to Nearsite. Until the agent's tables exist both functions answer `agent_not_installed` and the map draws nothing, so turning the switch on early is harmless.
 
@@ -688,6 +701,8 @@ Known limits: *Add to claim* and the agent work on the Claim Process Board, so t
 ## 🤖 Nearsite claims agent (switched off)
 
 `nearsite-agent/` holds the claims agent: it picks up Nearsite and other claims, ranks our own homes first (outside homes only when ours fall short), drafts landlord messages, verifies by text and call, runs every option through a checker, and submits to Nearsite only after William approves in Slack (who approves is the agent's config, `approvals.nearsite_required`). A LangGraph harness keeps each claim and home on a graph and resumes on events.
+
+**A person starts each claim.** With `require_search_switch` (on by default) the agent does nothing for a claim until someone turns on *Search furnished homes* for it in the map, and pauses if it is turned off. A switch it cannot read counts as off.
 
 **Nothing in it can act yet.** Every outward step (Quo texts and calls, Slack posts, Nearsite saves, emails, Monday and Supabase writes) needs `live.master`, its own switch and `NEARSITE_AGENT_LIVE=1`, and all of them are off. The committed config holds example pricing and placeholder people; the real values live in a private overlay, never in this repo, and the checker refuses every outward step without it. Its migrations are written but not applied. See [`nearsite-agent/README.md`](nearsite-agent/README.md).
 

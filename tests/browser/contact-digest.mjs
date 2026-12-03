@@ -74,7 +74,8 @@ async function scenario(name, contact, { w = 1440, h = 900, theme = "light", del
   if (open && quo) await drawer(panel).locator("summary").click();
   return { ctx, p, panel, contactCalls: () => contactCalls };
 }
-const drawer = (panel) => panel.locator("details", { hasText: "Contact history · Quo" });
+// The heading reads "Contact history ·" and then Quo's logo (named Quo), so the drawer is found by both.
+const drawer = (panel) => panel.locator("details", { hasText: "Contact history ·", has: panel.page().locator('summary img[alt="Quo"]') });
 const box = drawer;
 const text = async (loc) => (await loc.innerText()).replace(/\s+/g, " ").trim();
 
@@ -88,6 +89,7 @@ const text = async (loc) => (await loc.innerText()).replace(/\s+/g, " ").trim();
   check("drawer: the history isn't visible while closed", !(await drawer(s.panel).getByText("Last call").isVisible()));
   const sum = await drawer(s.panel).locator("summary").boundingBox();
   check("drawer: header is a 44px touch target", sum.height >= 44, String(sum.height));
+  check("drawer: the header names Quo by its logo", await drawer(s.panel).locator('summary img[data-brand="quo"]').evaluate((i) => i.alt === "Quo" && i.title === "Quo" && i.complete && i.naturalWidth > 0));
   await drawer(s.panel).scrollIntoViewIfNeeded();
   await s.p.screenshot({ path: `${OUT}/drawer-closed.png` });
   await drawer(s.panel).locator("summary").click();
@@ -108,7 +110,7 @@ const text = async (loc) => (await loc.innerText()).replace(/\s+/g, " ").trim();
   check("digest: call count with unanswered", t.includes("3 calls · 1 unanswered"));
   check("digest: texts sent and replies", t.includes("4 sent · 1 reply"));
   check("digest: last message preview", t.includes("They texted Oct 25: “Yes, it's free from Nov 1”"));
-  check("digest: sits inside the Contacts section", (await s.panel.locator("section", { hasText: "Contacts" }).locator("details", { hasText: "Contact history · Quo" }).count()) === 1);
+  check("digest: sits inside the Contacts section", (await drawer(s.panel.locator("section", { hasText: "Contacts" })).count()) === 1);
   check("digest: one request per panel open", s.contactCalls() === 1);
   await box(s.panel).scrollIntoViewIfNeeded();
   await s.p.screenshot({ path: `${OUT}/digest-desktop-light.png` });

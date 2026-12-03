@@ -4,6 +4,7 @@
     harness.py --store DIR tick                 one pass over every claim
     harness.py --store DIR loop --ticks 50 --interval 300
     harness.py --store DIR ingest --event e.json   (or - for stdin)
+                 a local run turns a claim's search on with {"type": "search_switch", "claim": "90003", "on": true, "by": "Name"}
     harness.py --store DIR explain --claim 90003
     harness.py --store DIR work [--status queued]
     harness.py graph [--mermaid home|claim] [--validate]
@@ -45,6 +46,9 @@ def simulate(store_dir: Path, now: datetime) -> dict:
         return r
 
     step("claim arrives", lambda: H.ingest(st, {"type": "claim_new", "claim_record": rec}, t(0)))
+    step("tick (waiting: nobody has turned on Search furnished homes)", lambda: H.tick(st, cfg, t(1)))
+    step("person turns on Search furnished homes in the map", lambda: H.ingest(st, {"type": "search_switch", "claim": "90003", "on": True, "by": "searcher",
+                                                                                 "at": H._iso(t(1))}, t(1)))
     step("tick", lambda: H.tick(st, cfg, t(1)))
     sl = scoring.shortlist(claim, claim["internal_homes"], [], cfg)
     by = {h["home_id"]: h for h in claim["internal_homes"]}
