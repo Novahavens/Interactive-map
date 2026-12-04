@@ -137,13 +137,13 @@ Requirements:
   - `add_property`: fills Add Property for one home and saves it. `writes: save`.
   - `proposal`: picks the property by its street name, fills the proposal, reads the Review screen, and presses Submit only when every value on Review equals the expected values listed in the goal; otherwise it stops and returns the differences. `writes: submit`.
 - B2: `plan(claim, homes, inventory)` returns the ordered runs for a claim: one `add_property` for each home not already in our Nearsite inventory, then the `proposal` run or runs. A proposal run is never ordered before the add-property run of a home it uses.
-- B3: Run specs are issued only by `ns.py browser-spec`, which writes a signed record of the spec's digest in the agent's state folder, in the same way tickets are signed. The folder is protected from the agent like the tickets folder.
+- B3: Run specs are issued by `ns.py browser-spec`. No file on disk is the authority: the gate rebuilds a `look` from config, and rebuilds a write run from the claim, home and batch in its record, re-runs the checker and reads the approval from `agent_approvals` by batch id. The batch id is a hash of each home's values, so an approval covers exact values. The record and ticket only make a run single use.
 - B4: The live gate treats any automated-browser tool call (a hosted run, a raw browser session, or a local browser tool) that targets Nearsite as follows, and audits every decision:
   - a raw browser session to Nearsite: always blocked;
-  - a goal whose digest has no signed record: blocked;
-  - a `look` spec with a signed record: allowed, like any read;
-  - an `add_property` or `proposal` spec with a signed record: allowed only when `live.master` and `live.nearsite_writes` are true, `NEARSITE_AGENT_LIVE=1`, and a valid unused ticket for that action exists; the ticket is consumed when the call is allowed;
-  - a signed record is single use for write phases.
+  - a goal the gate cannot rebuild itself to the same digest: blocked;
+  - a `look` that matches the rebuilt one: allowed, like any read;
+  - an `add_property` or `proposal` spec that matches the rebuilt one: allowed only when the checker passes, the approval is in the table and `live.master` and `live.nearsite_writes` are true, `NEARSITE_AGENT_LIVE=1`, and a valid unused ticket for that action exists; the ticket is consumed when the call is allowed;
+  - a record is single use for write phases.
   Existing gate behaviour for other hosts and tools is unchanged.
 - B5: `verify_result(spec, result)` checks what the run returned: for `add_property`, that it saved and that the saved values equal the payload; for `proposal`, that `payloads.review_matches` finds no difference and that it submitted. Any difference returns a list of plain-word problems; the caller marks the home as needing a person.
 - B6: `ns.py` gains `browser-spec` (issue a spec; write phases refuse without the checker passing) and `browser-verify` (run B5 on a result file). Existing commands are unchanged.

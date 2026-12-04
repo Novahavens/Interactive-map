@@ -19,7 +19,7 @@ While `pricing._example` is true the checker refuses every outreach, call and su
 | `skills/` | 9 skills: nearsite-orchestrator, claim-intake, home-sourcing, landlord-outreach, verification-call, submission-checker, nearsite-submit, email-submission, approval-and-reporting |
 | `agents/` | orchestrator + 8 sub-agents (checker-agent has no write tools) |
 | `hooks/hooks.json`, `hooks/live_gate.py` | PreToolUse live gate on `mcp__.*`, Bash and file edits |
-| `lib/nearsite_core/` | engine: pricing, scoring (evidence rubric in `rubric.py`, see `docs/scoring-rubric.md`), checker, payloads, templates, messages, slack_card, state, tickets, config, search_switch, comms (the comms log and who works a claim), browser_submit (signed run specs for the Nearsite submit) |
+| `lib/nearsite_core/` | engine: pricing, scoring (evidence rubric in `rubric.py`, see `docs/scoring-rubric.md`), checker, payloads, templates, messages, slack_card, state, tickets, config, search_switch, comms (the comms log and who works a claim), browser_submit (run specs for the Nearsite submit, rebuilt by the gate) |
 | `scripts/ns.py` | JSON CLI the skills call, including `browser-plan`, `browser-spec` and `browser-verify` for the Nearsite submit |
 | `scripts/preflight.py` | go or no-go before go-live: names what is still missing, never prints a value (`--json` for a machine) |
 | `scripts/dry_run.py` | offline end-to-end run on fixtures |
@@ -54,13 +54,13 @@ A person decides when the agent starts on a claim. In the map each claim has a *
 
 ## Nearsite submit (automated browser)
 
-Nearsite has no API, so a hosted automated browser does the typing under one saved sign-in. It runs a whole task from one written instruction, so the gate cannot watch each click. The rule instead: **only an instruction our own code wrote and signed may run against Nearsite.**
+Nearsite has no API, so a hosted automated browser does the typing under one saved sign-in. It runs a whole task from one written instruction, so the gate cannot watch each click. The rule instead: **only an instruction the gate can build itself may run against Nearsite.** The gate rebuilds a look from the settings and a write from the claim and home it was issued for, re-runs the checker and reads the approval from `agent_approvals`; no file on disk is the authority.
 
 - `ns.py browser-plan` orders the runs for a claim: one `add_property` per home not yet in our Nearsite inventory, then one `proposal` per home. Homes always come first. A plan issues nothing.
-- `ns.py browser-spec --phase look|add_property|proposal` writes the instruction (a **run spec**) and signs a record of it under the state folder (`run-specs/`). A run that saves or submits is issued only when the checker passes.
+- `ns.py browser-spec --phase look|add_property|proposal` writes the instruction (a **run spec**); a write also leaves a record under the state folder (`run-specs/`) that only makes it single use. A run that saves or submits is issued only when the checker passes and, live, only with the approval of exactly these values (`slack-card` prints the batch id and each home's digest; pass them back with `--batch-items`).
 - `ns.py browser-verify` compares what a run returned with what was expected and names every difference.
-- A `look` reads the forms and saves nothing; it passes the gate like a read. An `add_property` or `proposal` run needs the three locks, its signed record and a one-time ticket; both are spent on use, so the same run never goes twice.
-- A raw browser session aimed at Nearsite, and any instruction with no signed record, is always blocked.
+- A `look` reads the forms and saves nothing; the gate rebuilds it and allows an exact match. An `add_property` or `proposal` run needs the three locks, a rebuilt matching spec, a passing checker, the approval in the table and a one-time ticket; both record and ticket are spent, so the same run never goes twice. When live, the hook's environment needs `SUPABASE_URL` and `SUPABASE_READ_KEY` to read approvals, or every write run is denied.
+- A raw browser session aimed at Nearsite, and any instruction the gate cannot build itself, is always blocked. The agent has no step-by-step browser tools.
 - Config: `nearsite.browser_profile_id` (a placeholder here; the real saved sign-in is named in the private overlay) and `nearsite.browser_max_concurrent`.
 - **Not yet run on the real portal.** The field list in `skills/nearsite-submit/references/forms.md` is unconfirmed until a person has signed in once and one `look` has been compared with it.
 

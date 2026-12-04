@@ -8,7 +8,7 @@ description: Builds the Slack approval card that goes to the approver in config 
 ## The approval card
 
 1. Gather every home that passed the checker for this batch, grouped by claim.
-2. Build the card: `ns.py slack-card --batch-id <id> --items items.json` where each item is `{"claim": {...}, "homes": [{"address", "distance_mi", "quote", "checker_passed"}]}`.
+2. Build the card: `ns.py slack-card --batch-id <id> --items items.json` where each item is `{"claim": {...}, "homes": [full home records]}` (the card works out each home's quote and checker result itself). Keep the output: it prints the batch id and each home's digest, and the submit steps need both (`--batch-items`).
 3. The card goes to the approvers listed in config `approvals.nearsite_required`: William only, since the owner's call on 2 Dec 2026. Names and Slack ids live in the private settings file. Post only when `slack_posts` is live. Otherwise save `slack_card.json` in the run folder.
 4. Approvals are recorded by the Slack button handler (`handlers/slack-approvals`, a Supabase Edge Function) into `agent_approvals`, one row per press with person, action and batch id. The agent never writes that table; the gate blocks it.
 5. Submit unlocks only when `approvals_complete` says every approver in `approvals.nearsite_required` approved on the same batch; today that is William's Approve alone. A press from anyone else is refused by the handler and never counts. The latest press per person counts, so a Hold after an Approve takes it back.

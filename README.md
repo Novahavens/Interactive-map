@@ -355,9 +355,11 @@ Company claims don't use TinyFish. They go out by email, on the company's templa
 
 An automated browser runs a whole task from one written instruction, and nobody can stop it between two clicks. So the instruction is never written by the agent as it goes:
 
-- Our own code writes each instruction (a **run spec**) and signs a record of it (`ns.py browser-spec`). There are three kinds: `look` (reads the forms, saves nothing), `add_property` and `proposal`.
-- The live gate lets the browser reach Nearsite **only** with a signed instruction. Change one character and the run is blocked. A raw browser session aimed at Nearsite is always blocked.
-- A run that saves or submits also needs every gate below. Its ticket and its record are spent on use, so the same run never goes twice.
+- Our own code writes each instruction (a **run spec**, `ns.py browser-spec`). There are three kinds: `look` (reads the forms, saves nothing), `add_property` and `proposal`.
+- The live gate lets the browser reach Nearsite **only** with an instruction it can build itself. It rebuilds the instruction from the settings (a look) or from the claim and home it was issued for (a write), re-runs the checker, and reads William's approval from the approvals table itself. It trusts no file the agent could have written. Change one character and the run is blocked. A raw browser session aimed at Nearsite is always blocked.
+- William's approval covers the exact values on the card: the batch id is a hash of each home's values, so a changed price needs a new approval.
+- A run that saves or submits also needs every gate below. Its ticket and its record only make it single use: the same run never goes twice.
+- This is a guardrail inside Claude Code, not a sandbox. The real lock is that the Nearsite sign-in is only saved when the owner chooses, at step S8 of the runbook.
 - After each run, `ns.py browser-verify` compares what came back with what was expected and names every difference.
 
 | Gate | Where | Today |
@@ -366,7 +368,7 @@ An automated browser runs a whole task from one written instruction, and nobody 
 | `NEARSITE_AGENT_LIVE=1` | Environment | Not set |
 | William's Approve in Slack | Slack approval card (built, not deployed) | Not given |
 | One-time ticket, valid 120 minutes | `ns.py issue-ticket` re-runs the checker first | Not issued |
-| Signed run spec | `ns.py browser-spec` re-runs the checker first | Not issued |
+| Run spec the gate can rebuild | `ns.py browser-spec` re-runs the checker first | Not issued |
 
 ### What is still needed before it can run
 

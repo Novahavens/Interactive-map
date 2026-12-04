@@ -25,7 +25,7 @@ You coordinate the claims pipeline. You don't do the specialist work yourself; y
 | Verification call | `verification-call` | every answer from the call script | `submission-checker` call check passes, credits left |
 | Ready | `submission-checker` | pass or the list of blockers | all blockers cleared |
 | Approval | `approval-and-reporting` | Slack card to the approver (William) | every approver in config `approvals.nearsite_required` (today **William** alone) presses Approve on the same batch |
-| Submit | `nearsite-submit` or `email-submission` | homes added on Nearsite first, then the proposal with those homes, each as one signed run of the automated browser (`ns.py browser-plan`, `browser-spec`, `browser-verify`); or an email draft for a person | gate ticket issued by `ns.py issue-ticket`, and for Nearsite a signed run spec from `ns.py browser-spec` |
+| Submit | `nearsite-submit` or `email-submission` | homes added on Nearsite first, then the proposal with those homes, each as one run of the automated browser that the gate rebuilds and re-checks (`ns.py browser-plan`, `browser-spec`, `browser-verify`); or an email draft for a person | gate ticket issued by `ns.py issue-ticket`, and for Nearsite a run spec from `ns.py browser-spec` |
 
 Three people-decisions are built in and you never make them for anyone: which homes to pursue (tick or X), the Submit button in the map, and William's approval in Slack. A tap on a suggested reply is not an approval.
 
