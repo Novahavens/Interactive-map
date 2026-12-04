@@ -136,5 +136,9 @@ jobs:
         run: node --test tests/db/comms.test.mjs
         env:
           PGLITE_DIR: ${{ runner.temp }}/deps
+      - name: What the agent writes, read by the map's cockpit function (in-memory Postgres)
+        run: node --test tests/db/cockpit_contract.test.mjs
+        env:
+          PGLITE_DIR: ${{ runner.temp }}/deps
       - name: Dry run on the fictional fixtures (nothing sent)
         run: python scripts/dry_run.py --out "$RUNNER_TEMP/dry-run"
