@@ -1,0 +1,132 @@
+---
+id: GO-LIVE-RUNBOOK
+version: 1
+date: 2026-12-04
+trigger_phrase: "ready to switch on"
+prd: docs/PRD-hands-off-go-live.md
+flow: docs/HANDS-OFF-CLAIMS-FLOW.md
+rule: one step at a time; check before the next; stop on any failed check
+---
+
+# Go-live runbook: the hands-off claims agent
+
+Everything in the flow is built and switched off. This is the procedure that turns it on. It starts only when the owner says **"ready to switch on"**. Until then nothing here is run.
+
+Written so an agent can follow it. Each step has an id, what it needs, what to do, how to check it, and how to undo it.
+
+## How to use this
+
+1. Run the preflight (step S0). It says go or no-go for each step.
+2. Work the steps in order. After each one, run its check. If the check fails, undo the step and stop.
+3. Do not run two steps at once. Watch each for at least one real claim before the next, unless the owner says otherwise.
+4. Ids, numbers and keys are never written here. They live in the private overlay, the hosting settings and the private handoff notes (`.handoff/`, not in git).
+
+## The kill switches (know these first)
+
+| Switch | Where | Effect |
+|---|---|---|
+| `live.master` set false | the agent's private overlay | The agent does nothing outward. Takes effect on its next action. |
+| `NEARSITE_AGENT_LIVE` unset | the agent's environment | Same, and survives a bad overlay. |
+| *Search furnished homes* off | on the claim, in the map | The agent hands out no new work for that claim. |
+| `MAP_FEATURES` without `cockpit` | Vercel, then redeploy | The cockpit and the search switch disappear from the map. |
+| `APPROVALS_HANDLER_LIVE` not `1` | the approval handler's settings | Button presses are answered and not recorded, so no ticket can be issued. |
+| Extension send setting off | each searcher's Chrome | The extension fills message boxes and never presses Send. |
+
+## Things only a person can do (get these first)
+
+| id | What | Who | Needed by |
+|---|---|---|---|
+| P1 | Read the scoring rubric and answer its decisions | William | S3 |
+| P2 | Sign in to Nearsite once in the automated browser's saved profile, on its setup page | Owner or William | S8 |
+| P3 | Fill the private overlay: real pricing, the approver's Slack id, the outreach number, the proposal contact, the automated-browser profile id | Owner | S3 |
+| P4 | Give the Slack app's signing secret to the approval handler, and point the Slack app's button address at the handler | Owner | S7 |
+| P5 | Size the Quo plan for the number of AI calls, decide on the call-recording notice, and fix the line's time zone | Owner | S5 |
+| P6 | Install the extension in each searcher's Chrome and note its id | Each searcher | S6 |
+| P7 | Decide whether the older automatic search job in n8n is paused, so it does not work against the per-claim switch | Owner | S3 |
+| P8 | Keep funds in the automated browser's wallet (it does not top up by itself) | Owner | S8 |
+
+## Steps
+
+### S0. Preflight
+
+- Do: `python3 nearsite-agent/scripts/preflight.py` with `NEARSITE_AGENT_CONFIG_LOCAL` pointing at the private overlay. Then `bash nearsite-agent/scripts/verify_all.sh`. Then read `/api/health` on production.
+- Check: preflight says go for the step you are about to run. Every check passes. Production health is `ok` and every feature is false.
+- Stop if: preflight says no-go for the next step. Fix what it names first.
+
+### S1. Add the database tables
+
+- Needs: nothing from a person.
+- Do: apply to the Supabase project, in this order, each as its own migration named after its file:
+  1. `nearsite-agent/migrations/001_agent_approvals_and_outreach_channels.sql`
+  2. `nearsite-agent/migrations/002_harness_state.sql`
+  3. `nearsite-agent/migrations/003_comms_and_assignments.sql`
+  4. `supabase/migrations/20261127_agent_graph.sql`
+  5. `supabase/migrations/20261201_map_agent_cockpit.sql`
+  6. `supabase/migrations/20261202_claim_search_switch.sql`
+- Check: the agent tables exist and are empty; the functions `map_agent_cockpit` and the two `map_search_switch_*` functions exist; `anon` cannot read any agent table directly; the map still answers `/api/health` and `/api/claims/active` as before. Run the read-only parts of `tests/sql/search-switch-rollback.sql`.
+- Undo: each migration's header lists what to drop. Drop in reverse order. Nothing reads these tables until S2.
+- Note: all six are additive. No existing table or function is changed.
+
+### S2. Turn on the cockpit in the map
+
+- Needs: S1.
+- Do: on a Preview deployment first, set `MAP_FEATURES` to include `cockpit` (it must be named; `all` leaves it off) together with the features the team already agreed to use. Open the Preview, open a claim, check the search switch and the panel. Then set the same on Production and redeploy.
+- Check: `/api/health` shows `cockpit: true`. A claim shows the switch, off. Turning it on asks once, then shows who turned it on. The claims drawer marks claims whose search is off.
+- Undo: remove `cockpit` from `MAP_FEATURES` and redeploy.
+
+### S3. Start the agent, reading only
+
+- Needs: S2, P1, P3, P7.
+- Do: give the agent a place to run on a schedule (a session with the `nearsite-agent` plugin, the private overlay, and a database connection for its state). In the overlay set `live.master` and `live.supabase_writes` true and leave every other `live.*` false. Set `NEARSITE_AGENT_LIVE=1` in that environment. Turn on *Search furnished homes* for one test claim only.
+- Check: the test claim gets ranked homes in the cockpit, up to 20, ours first. Claims with the switch off show "waiting for the switch". The comms log shows the assignment. No text, call, post or submit happened: the agent's audit file shows each of those as held.
+- Undo: `live.master` false.
+
+### S4. Texts from William's line
+
+- Needs: S3.
+- Do: `live.quo_texts` true in the overlay.
+- Check: one landlord on the test claim gets one text, inside the allowed hours, on one thread. The comms log shows it as sent. A reply appears in the log and moves the home on. STOP is honoured.
+- Undo: `live.quo_texts` false. Held texts stay held.
+
+### S5. AI calls, only to landlords who agreed
+
+- Needs: S4, P5.
+- Do: `live.quo_calls` true.
+- Check: a call is placed only for a landlord whose reply agreed to a call. The call's result lands in the comms log. The monthly call budget in config is respected.
+- Undo: `live.quo_calls` false.
+
+### S6. Send all for listing-site messages
+
+- Needs: S2, P6.
+- Do: set the extension's id in the map's settings (`NEXT_PUBLIC_NH_EXTENSION_ID`) and redeploy. Each searcher checks once, signed in, that the message box and the Send button are found on Furnished Finder and Zillow; adjust the selectors in the extension if not. Leave the extension's send setting off for the first batches (it fills, the person presses Send). Turn it on per searcher once the fill has been right for several batches.
+- Check: Send all opens each listing with the draft filled. With the setting on, each message goes once and the home moves to "messaged" with a line in the comms log.
+- Undo: extension send setting off, or remove the extension id and redeploy.
+
+### S7. The Slack approval card
+
+- Needs: S3, P4.
+- Do: deploy `nearsite-agent/handlers/slack-approvals` as an edge function. Set its settings: the Slack signing secret, the approver list, the required approvers, and `APPROVALS_HANDLER_LIVE=1`. Point the Slack app's button address at it. Set `live.slack_posts` true in the overlay.
+- Check: the card for the test claim appears in the approvals channel. William's press is recorded once in `agent_approvals`. A press from anyone else is refused. The cockpit shows the approval.
+- Undo: `APPROVALS_HANDLER_LIVE` to anything but `1`; `live.slack_posts` false.
+
+### S8. Submitting
+
+- Needs: S7, P2, P8.
+- Do, in this order:
+  1. Issue and run one `look` run (`ns.py browser-spec --phase look`) on the Nearsite portal. It reads the forms and saves nothing. Compare what it returns with `nearsite-agent/skills/nearsite-submit/references/forms.md` and correct the file.
+  2. Set `live.nearsite_writes` true.
+  3. For one approved test claim: add the homes first, then the proposal with those homes attached. Each run needs its one-time ticket, which exists only after the checker passes and William approves.
+  4. For company claims, set `live.email_send` true and send one on the company's template.
+- Check: the homes are in our Nearsite inventory. The proposal on Nearsite matches what William approved, to the dollar (`ns.py browser-verify`). The ticket is spent. The comms log shows the submit. A second attempt without a new approval is blocked.
+- Undo: `live.nearsite_writes` and `live.email_send` false. A proposal already submitted is withdrawn by a person on Nearsite.
+
+## After go-live
+
+- Watch the agent's audit file and the comms log daily for the first week.
+- `live.monday_writes` and `live.n8n_changes` stay false. This build does not write to Monday.
+- Any change to who approves is a settings change in the overlay and the handler, never a code change.
+
+## Not part of this runbook
+
+- Changing the map's own match scores to the rubric's weights. It waits for William's review and is its own change.
+- Road miles for distance (pull request 35).
