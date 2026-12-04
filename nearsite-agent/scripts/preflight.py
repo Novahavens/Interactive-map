@@ -2,14 +2,21 @@
 """Go-live preflight: a go or no-go table, to run before anything is switched on.
 
     python3 scripts/preflight.py           the table; exit 0 when every line is go, 1 when any line is no-go
-    python3 scripts/preflight.py --json    the same, as JSON: {"go": bool, "checks": [{"id", "label", "go", "missing"}]}
+    python3 scripts/preflight.py --json    the same, as JSON: {"go": bool, "checks": [{"id", "label", "go", "missing"}],
+                                           "notes": [{"id", "note"}]}
 
 It reads three things and nothing else: the committed settings (config/agent-config.json), the private
 settings file (env NEARSITE_AGENT_CONFIG_LOCAL, else config/agent-config.local.json) and the migrations
 folder. No network, no database, no writes.
 
 What counts as "not set" is decided from the committed settings: they hold placeholders only, so a value
-that is missing, empty, or still the same as the committed one has not been set.
+that is missing, empty, or still the same as the committed one has not been set. A word people write for
+"not set yet" (null, none, TBD, todo, n/a, changeme, placeholder, example, xxx: see STAND_IN_VALUES), in any
+case, is not a value either, for every setting checked here.
+
+A note is not a check. It is shown in the table marked "note" and listed under "notes" in the JSON, and it
+never changes go or no-go, or the exit code. There is one: the private settings file can be changed by the
+user running this check.
 
 It never prints a value. Not a secret, a phone number, an id or a name: only its own words and the names
 of the settings that still need a value.
@@ -29,7 +36,14 @@ from nearsite_core import config as CFG  # noqa: E402
 
 OVERLAY_NAME = "the private settings file (NEARSITE_AGENT_CONFIG_LOCAL, or config/agent-config.local.json)"
 MIGRATIONS = ("001", "002", "003")
+# Words that mark an id as a stand-in when they are anywhere in it (used for ids only, never for a person's name).
 STAND_IN_WORDS = ("placeholder", "example", "changeme", "change-me", "change_me", "replace", "todo", "your-", "your_", "xxx")
+# A whole value that only holds a place, whatever setting it is in. Compared in lower case, without the brackets or
+# quotes around it. A value that merely contains one of these (a surname, a random id) is not caught by this list.
+STAND_IN_VALUES = frozenset({"null", "none", "nil", "undefined", "tbd", "tba", "tbc", "todo", "to do", "fixme", "n/a", "n.a.", "n.a", "#n/a",
+                             "changeme", "change-me", "change_me", "change me", "replaceme", "replace-me", "replace_me", "replace me",
+                             "placeholder", "example", "unknown", "unset", "not set"})
+WRITABLE_NOTE = "the private settings file can be changed by the agent's own user; make it read-only for that user"
 
 
 def _read(path: Path) -> dict | None:
@@ -54,11 +68,36 @@ def _text(v) -> str | None:
     return v.strip() if isinstance(v, str) and v.strip() else None
 
 
+def _stand_in(v) -> bool:
+    """Does this text only hold a place? Empty or spaces, no letter or digit at all (a dash, a question mark),
+    a run of x, or one of the words people write for "not set yet" (STAND_IN_VALUES), in any case, with or without
+    brackets or quotes around it."""
+    t = str(v).strip().strip("<>[](){}\"'`*").strip().casefold()
+    return not any(ch.isalnum() for ch in t) or t in STAND_IN_VALUES or re.fullmatch(r"x{3,}", t) is not None
+
+
 def _unset(value, committed, stand_in_words: bool = False) -> bool:
-    """Has this setting no real value yet? Missing, empty, or still what the committed settings say.
-    With `stand_in_words` (for ids, never for a person's name), a value that reads like a stand-in counts too."""
+    """Has this setting no real value yet? Missing, empty, still what the committed settings say, or a stand-in
+    word (see _stand_in). With `stand_in_words` (for ids, never for a person's name), a value that has a
+    stand-in word anywhere in it counts too."""
     v = _text(value)
-    return v is None or v == _text(committed) or (stand_in_words and any(w in v.lower() for w in STAND_IN_WORDS))
+    return v is None or v == _text(committed) or _stand_in(v) or (stand_in_words and any(w in v.lower() for w in STAND_IN_WORDS))
+
+
+def _holes(values, committed, path: str) -> list[str]:
+    """The settings under `path` whose value only holds a place: null, or a stand-in word. Names only. A setting
+    the committed settings do not list is not named: its name is the private file's own."""
+    out: list[str] = []
+    for k, v in values.items():
+        if str(k).startswith("_"):
+            continue
+        known = isinstance(committed, dict) and k in committed
+        name = f"{path}.{k}" if known else f"{path}.<a setting this check does not know>"
+        if isinstance(v, dict):
+            out += _holes(v, committed[k] if known else None, name)
+        elif v is None or (isinstance(v, str) and _stand_in(v)):
+            out.append(f"{name} (not a real value)")
+    return out
 
 
 def _stand_in_phone(v: str) -> bool:
@@ -72,6 +111,11 @@ def _stand_in_slack_id(v: str) -> bool:
     return re.fullmatch(r"[A-Za-z]0{5,}[A-Za-z0-9]*", v) is not None
 
 
+def _can_change(path: Path) -> bool:
+    """Can the user running this check change the file, or swap it for another one (its folder can be written)?"""
+    return os.access(path, os.W_OK) or os.access(os.path.dirname(os.path.abspath(path)), os.W_OK)
+
+
 def _overlay_path(overlay: Path | str | None, env: dict) -> Path | None:
     if overlay is not None:
         return Path(overlay)
@@ -82,10 +126,12 @@ def _overlay_path(overlay: Path | str | None, env: dict) -> Path | None:
 
 def run(config_path: Path | str | None = None, overlay: Path | str | None = None, env: dict | None = None,
         migrations_dir: Path | str | None = None) -> dict:
-    """Runs every check. Returns {"go": bool, "checks": [{"id", "label", "go", "missing": [names]}]}.
-    `missing` holds names of settings and files only, never a value."""
+    """Runs every check. Returns {"go": bool, "checks": [{"id", "label", "go", "missing": [names]}],
+    "notes": [{"id", "note"}]}. `missing` holds names of settings and files only, never a value.
+    A note is something to put right that is not a check: it never changes "go"."""
     env = os.environ if env is None else env
     checks: list[dict] = []
+    notes: list[dict] = []
 
     def check(id_: str, label: str, missing: list[str]) -> None:
         checks.append({"id": id_, "label": label, "go": not missing, "missing": missing})
@@ -98,6 +144,10 @@ def run(config_path: Path | str | None = None, overlay: Path | str | None = None
     over = _read(path) if path is not None else None
     check("overlay", "Private settings file found and readable",
           [] if over is not None else [OVERLAY_NAME + (" could not be read" if path is not None and path.exists() else " was not found")])
+    # A note, never a no-go: where the agent runs as a user that can always write (root in a container), nobody can
+    # make the file read-only for it, and that alone must not block go-live. No private file at all: nothing to note.
+    if path is not None and path.is_file() and _can_change(path):
+        notes.append({"id": "overlay_writable", "note": WRITABLE_NOTE})
     cfg = CFG._merge(base, {k: v for k, v in (over or {}).items() if k != "_note"})
 
     # 1. Nothing is switched on yet. Fail closed: a switch list that can't be read is not "all off".
@@ -119,6 +169,8 @@ def run(config_path: Path | str | None = None, overlay: Path | str | None = None
         missing.append("pricing (pricing._example is still true)")
     elif not numbers(pricing) or numbers(pricing) == numbers(committed_pricing):
         missing.append("pricing (the values are still the example values)")
+    else:
+        missing += _holes(pricing, committed_pricing, "pricing")
     check("pricing", "Pricing is the real pricing, not the example", missing)
 
     # 3. Who approves. Names are config; a person the committed settings don't list is named by position only.
@@ -127,6 +179,9 @@ def run(config_path: Path | str | None = None, overlay: Path | str | None = None
     committed_ids = {_text(_get(p, "slack_user")) for p in committed_people.values()} - {None}
     missing = [] if need else ["approvals.nearsite_required (no approver is set)"]
     for i, p in enumerate(need, 1):
+        if _stand_in(p):
+            missing.append(f"approvals.nearsite_required (approver {i} is not set)")
+            continue
         name = f"approvals.people.{p}" if p in committed_people else f"approvals.people.<approver {i}>"
         slack = _text(_get(cfg, "approvals", "people", p, "slack_user"))
         if _unset(slack, _get(committed_people, p, "slack_user")) or slack in committed_ids or _stand_in_slack_id(slack):
@@ -160,7 +215,7 @@ def run(config_path: Path | str | None = None, overlay: Path | str | None = None
     check("migrations", "Migration files 001 to 003 are present",
           [f"migrations/{n}_*.sql" for n in MIGRATIONS if not any(f.name.startswith(n + "_") and f.stat().st_size > 0 for f in found)])
 
-    return {"go": all(c["go"] for c in checks), "checks": checks}
+    return {"go": all(c["go"] for c in checks), "checks": checks, "notes": notes}
 
 
 def table(result: dict) -> str:
@@ -168,6 +223,7 @@ def table(result: dict) -> str:
     for c in result["checks"]:
         lines.append(f"  {'go   ' if c['go'] else 'NO-GO'}  {c['label']}")
         lines += [f"           needs: {m}" for m in c["missing"]]
+    lines += [f"  note   {n['note']}" for n in result.get("notes") or []]   # a note is not a check: the result below ignores it
     bad = sum(1 for c in result["checks"] if not c["go"])
     lines += ["", "Result: GO. Every check passed." if result["go"] else f"Result: NO-GO. {bad} of {len(result['checks'])} checks need work."]
     return "\n".join(lines)

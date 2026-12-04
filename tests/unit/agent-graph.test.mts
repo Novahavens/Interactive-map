@@ -11,6 +11,7 @@ import {
   canSubmit,
   claimCounts,
   createTeller,
+  eventAllowed,
   homeActions,
   homeStep,
   parseAgentEvent,
@@ -410,4 +411,21 @@ test("the cockpit keeps reading: fast right after a decision, slower otherwise, 
   assert.equal(agentPollDelay(now, now - AGENT_FAST_WINDOW_MS - 1, false), AGENT_POLL_SLOW_MS);
   assert.equal(agentPollDelay(now, now - 1_000, true), null);
   assert.ok(AGENT_POLL_FAST_MS < AGENT_POLL_SLOW_MS);
+});
+
+test("eventAllowed: the cockpit alone takes only a sent site message; the agent's panel takes everything", () => {
+  const sent = { type: "person_action" as const, payload: { action: "site_message_sent" } };
+  const others = [
+    { type: "human_pick" as const, payload: { decision: "accept" } },
+    { type: "submit_pressed" as const, payload: {} },
+    { type: "person_action" as const, payload: { action: "drop" } },
+    { type: "person_action" as const, payload: { action: "resume", resume_to: "messaged" } },
+  ];
+  assert.equal(eventAllowed(sent, { agentGraph: false, cockpit: true }), true);
+  for (const ev of others) assert.equal(eventAllowed(ev, { agentGraph: false, cockpit: true }), false);
+  for (const ev of [sent, ...others]) {
+    assert.equal(eventAllowed(ev, { agentGraph: true, cockpit: false }), true);
+    assert.equal(eventAllowed(ev, { agentGraph: true, cockpit: true }), true);
+    assert.equal(eventAllowed(ev, { agentGraph: false, cockpit: false }), false);
+  }
 });

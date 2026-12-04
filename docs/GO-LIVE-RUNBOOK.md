@@ -37,13 +37,22 @@ Written so an agent can follow it. Each step has an id, what it needs, what to d
 | id | What | Who | Needed by |
 |---|---|---|---|
 | P1 | Read the scoring rubric and answer its decisions | William | S3 |
-| P2 | Sign in to Nearsite once in the automated browser's saved profile, on its setup page | Owner or William | S8 |
+| P2 | Sign in to Nearsite once in the automated browser's saved profile, on its setup page. **Not before S8**: until that sign-in exists, no automated run can be signed in to Nearsite, whatever else goes wrong | Owner or William | S8 |
 | P3 | Fill the private overlay: real pricing, the approver's Slack id, the outreach number, the proposal contact, the automated-browser profile id | Owner | S3 |
 | P4 | Give the Slack app's signing secret to the approval handler, and point the Slack app's button address at the handler | Owner | S7 |
 | P5 | Size the Quo plan for the number of AI calls, decide on the call-recording notice, and fix the line's time zone | Owner | S5 |
 | P6 | Install the extension in each searcher's Chrome and note its id | Each searcher | S6 |
 | P7 | Decide whether the older automatic search job in n8n is paused, so it does not work against the per-claim switch | Owner | S3 |
 | P8 | Keep funds in the automated browser's wallet (it does not top up by itself) | Owner | S8 |
+
+## Ground rules for the agent's environment
+
+The live gate is a guardrail inside the agent's own session, not a sandbox. These rules are what make it hold. Check them at S3 and keep them.
+
+- **Keys arrive with their step.** A service's key or connection is added to the agent's environment at that service's step and not before (Quo at S4, Slack at S7, the Nearsite sign-in at S8). With a switch off, the agent should hold nothing that could reach that service.
+- **`NEARSITE_AGENT_LIVE` is set by a person**, in the environment the agent is started in. The agent cannot set it for itself. Unset, nothing outward passes, whatever a settings file says.
+- **The private overlay is not the agent's to write.** Where the runtime allows, keep the file read-only for the user the agent runs as. Preflight notes it when it is writable.
+- **The agent's database user cannot write approvals or the search switch.** Give it no insert, update or delete on `agent_approvals` or `claim_search_switch`. Approvals are written only by the Slack handler; the switch only by the map. Try an insert as the agent's user once: it must fail.
 
 ## Steps
 
@@ -78,7 +87,7 @@ Written so an agent can follow it. Each step has an id, what it needs, what to d
 
 - Needs: S2, P1, P3, P7.
 - Do: give the agent a place to run on a schedule (a session with the `nearsite-agent` plugin, the private overlay, and a database connection for its state). In the overlay set `live.master` and `live.supabase_writes` true and leave every other `live.*` false. Set `NEARSITE_AGENT_LIVE=1` in that environment. Turn on *Search furnished homes* for one test claim only.
-- Check: the test claim gets ranked homes in the cockpit, up to 20, ours first. Claims with the switch off show "waiting for the switch". The comms log shows the assignment. No text, call, post or submit happened: the agent's audit file shows each of those as held.
+- Check: the test claim gets ranked homes in the cockpit, up to 20, ours first. Claims with the switch off show "waiting for the switch". The comms log shows the assignment. No text, call, post or submit happened: the comms log shows each as held, and the gate's audit file shows no outward call allowed. The ground rules above hold: an insert into `agent_approvals` as the agent's database user fails.
 - Undo: `live.master` false.
 
 ### S4. Texts from William's line

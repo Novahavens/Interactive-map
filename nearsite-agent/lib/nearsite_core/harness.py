@@ -21,6 +21,19 @@ until a store writes them. Every row's key is made from its event, so a replay w
 twice. A row about a text, a call or a submit says "sent" only when that step's live switch is on
 at that moment; otherwise it says the step was held.
 
+Applied once (`_once`): an event that carries its own id (a message id, a call id, an inbox row's id) is
+applied one time. Handed over again it changes nothing: no row, no count, no move, with the live switches on
+or off. A text, a call or a reply reported with no id is told apart by what it says and when it happened.
+
+One id for a claim (`claim_key`): '<source>:<ref>', and a bare id is a Nearsite request. Every store keeps a
+claim under it, and the inbox, the comms log, the assignment rows and the map's search switch use the same
+form, so a row the map writes finds its claim in any store. State kept under a bare id before that rule is read
+as it is and written back in the new form.
+
+What the map reads (`projection`, `state_rows`): one short row per claim in agent_state, built here for every
+store and for the LangGraph runtime. It carries what the map's panel and cockpit show and nothing more: the
+landlord's number is never in it, only the last four digits.
+
 Stores:
   LocalStore     JSON files in a folder (dry runs, tests)
   SupabaseStore  agent_state / agent_events / agent_work / agent_comms / agent_assignments tables
@@ -42,6 +55,7 @@ from . import approvals as A
 from . import comms as CM
 from . import config as CFG
 from . import graph as G
+from . import messages as MSG
 from . import search_switch as SW
 
 MAX_MOVES_PER_TICK = 8
@@ -52,6 +66,56 @@ TERMINAL_CLAIM = {n for n, v in G.CLAIM_NODES.items() if v.kind == "terminal"}
 
 def _iso(now: datetime) -> str:
     return now.astimezone(timezone.utc).isoformat()
+
+
+# ================================================================ one id for a claim
+def claim_key(claim_record_or_id) -> str:
+    """One id for a claim everywhere: '<source>:<ref>'. A bare id is a Nearsite request."""
+    if isinstance(claim_record_or_id, dict):
+        r = claim_record_or_id
+        if r.get("claim_source") and r.get("claim_ref"):
+            return f"{r['claim_source']}:{r['claim_ref']}"
+        return f"nearsite:{r.get('nearsite_claim_id') or r.get('claim_ref')}"
+    return SW.key_of(claim_record_or_id)
+
+
+def _own_key(kept_under, c) -> str:
+    """The one id of a claim that is kept under `kept_under`: that key when it already has the form, else the
+    id its own record gives when that is the same claim, else the bare id read as a Nearsite request."""
+    if ":" in str(kept_under):
+        return str(kept_under)
+    rec = c.get("claim") if isinstance(c, dict) else None
+    by_record = claim_key(rec) if isinstance(rec, dict) else None
+    return by_record if by_record and by_record.split(":", 1)[1] == str(kept_under) else claim_key(kept_under)
+
+
+def _one_id(state: dict) -> dict:
+    """Puts every claim in `state`, and its work, under the claim's one id. Returns the work ids it changed
+    ({old id: new id}).
+
+    State saved before that rule kept a Nearsite request under its bare number. It is read as it is and
+    written back in the new form: nothing is lost, and nothing is kept twice."""
+    claims, work = state.get("claims") or {}, state.get("work") or {}
+    new_id: dict = {}
+    for old, c in claims.items():
+        new = _own_key(old, c)
+        if new != old and new not in claims and new not in new_id.values():   # never on top of a claim that is already there
+            new_id[old] = new
+    if new_id:
+        state["claims"] = claims = {new_id.get(k, k): c for k, c in claims.items()}
+    moved, plan = {}, []
+    for wid, w in work.items():
+        cid = w.get("claim_id") if isinstance(w, dict) else None
+        to = new_id.get(cid) or (claim_key(cid) if cid is not None and cid not in claims and claim_key(cid) in claims else None)
+        if to and str(wid).startswith(f"{cid}:"):
+            moved[wid] = to + str(wid)[len(str(cid)):]
+            plan.append((moved[wid], {**w, "id": moved[wid], "claim_id": to}, True))
+        else:
+            plan.append((wid, w, False))
+    if moved:
+        stay = {wid for wid, _, was_moved in plan if not was_moved}
+        state["work"] = {wid: w for wid, w, was_moved in plan if not (was_moved and wid in stay)}   # the new form wins if both are there
+    return moved
 
 
 # ================================================================ stores
@@ -76,10 +140,13 @@ class LocalStore:
 
     def load(self) -> dict:
         if self.state_path.exists():
-            return json.loads(self.state_path.read_text())
+            state = json.loads(self.state_path.read_text())
+            _one_id(state)   # a folder from before the one-id rule: read as it is, written back in the new form
+            return state
         return {"graph_version": G.GRAPH_VERSION, "claims": {}, "work": {}, "ticks": 0}
 
     def save(self, state: dict) -> None:
+        _one_id(state)
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, indent=1, default=str))
         tmp.replace(self.state_path)  # atomic: a crash never leaves half a state
@@ -132,12 +199,22 @@ class LocalStore:
         return json.loads(self.assignments_path.read_text()) if self.assignments_path.exists() else {}
 
 
+META = "__meta__"       # the store's own counters, and the rows a write could not take yet
+KEPT = "__state__:"     # put in front of a claim's one id: this store's own copy of the whole claim
+
+
 class SupabaseStore:
     """Same interface, backed by Supabase REST. `http(method, path, body)` is injected so it
-    can be tested without a network; writes refuse unless supabase_writes is live."""
+    can be tested without a network; writes refuse unless supabase_writes is live.
+
+    agent_state holds two rows for a claim. '<source>:<ref>' is the short row the map reads (`projection`):
+    it has no landlord number and nothing the map does not show. '__state__:<source>:<ref>' is this store's own
+    copy of the whole claim. The map's functions reach a row only through the claim lookup, which gives
+    '<source>:<ref>', so they can never be handed the copy."""
 
     def __init__(self, http: Callable[[str, str, object], object], cfg: dict, env: dict | None = None):
         self.http, self.cfg, self.env = http, cfg, env
+        self._old: dict = {}   # rows read in the form used before the one-id rule; the next save closes them
 
     def lock(self):
         # The LangGraph runtime (runtime.py) serialises each claim with a Postgres advisory lock.
@@ -150,11 +227,24 @@ class SupabaseStore:
     def load(self) -> dict:
         rows = self.http("GET", "/rest/v1/agent_state?select=claim_id,state", None) or []
         work = self.http("GET", "/rest/v1/agent_work?select=id,item&status=in.(queued,held_switch_off,in_progress)", None) or []
-        meta = self.http("GET", "/rest/v1/agent_state?claim_id=eq.__meta__&select=state", None) or []
+        meta = self.http("GET", f"/rest/v1/agent_state?claim_id=eq.{META}&select=state", None) or []
         st = {"graph_version": G.GRAPH_VERSION, "claims": {}, "work": {}, "ticks": 0}
+        whole: dict = {}
         for r in rows:
-            if r["claim_id"] != "__meta__":
-                st["claims"][r["claim_id"]] = r["state"]
+            cid, s = str(r["claim_id"]), r["state"]
+            if cid.startswith(KEPT):
+                st["claims"][cid[len(KEPT):]] = s
+            elif cid != META and isinstance(s, dict) and isinstance(s.get("claim"), dict):
+                whole[cid] = s   # a whole claim under its own id, as this store kept it before the one-id rule
+            # anything else is a short row for the map (this store's or the runtime's): never read back as a claim
+        taken, closed = set(st["claims"]), {}
+        for cid in sorted(whole, key=lambda k: ":" not in k):   # one already under its one id comes first
+            key = _own_key(cid, whole[cid])
+            if key not in taken:
+                taken.add(key)
+                st["claims"][cid] = whole[cid]    # taken over once; _one_id moves it to its one id
+            if cid != key:
+                closed[cid] = key
         for w in work:
             st["work"][w["id"]] = w["item"]
         if meta:
@@ -162,17 +252,29 @@ class SupabaseStore:
             for k in ("comms", "assignments", "comms_note"):   # rows a write could not take last time: tried again on this pass
                 if meta[0]["state"].get(k):
                     st[k] = meta[0]["state"][k]
+        self._old = {"state": closed, "work": _one_id(st)}
         return st
 
     def save(self, state: dict) -> None:
         self._writable()
-        rows = [{"claim_id": cid, "stage": c["stage"], "state": c, "graph_version": state["graph_version"]} for cid, c in state["claims"].items()]
+        _one_id(state)
+        gv = state["graph_version"]
+        rows = state_rows(state, self.cfg)   # what the map reads
+        rows += [{"claim_id": KEPT + cid, "stage": "kept", "state": c, "graph_version": gv} for cid, c in state["claims"].items()]
+        # A row from before the one-id rule is not left holding a second copy of the claim: it says where the claim went.
+        rows += [{"claim_id": old, "stage": "moved", "state": {"moved_to": new}, "graph_version": gv}
+                 for old, new in (self._old.get("state") or {}).items()]
         meta = {"ticks": state["ticks"], **{k: state[k] for k in ("comms", "assignments", "comms_note") if state.get(k)}}
-        rows.append({"claim_id": "__meta__", "stage": "meta", "state": meta, "graph_version": state["graph_version"]})
+        rows.append({"claim_id": META, "stage": "meta", "state": meta, "graph_version": gv})
         self.http("POST", "/rest/v1/agent_state?on_conflict=claim_id", rows)
         wk = [{"id": k, "status": v["status"], "kind": v["kind"], "claim_id": v["claim_id"], "item": v} for k, v in state["work"].items()]
+        # Work kept under an old id is closed, so no agent picks the same step up twice.
+        wk += [{"id": old, "status": "done", "kind": state["work"][new]["kind"], "claim_id": state["work"][new]["claim_id"],
+                "item": {"id": old, "status": "done", "moved_to": new}}
+               for old, new in (self._old.get("work") or {}).items() if new in state["work"]]
         if wk:
             self.http("POST", "/rest/v1/agent_work?on_conflict=id", wk)
+        self._old = {}
 
     def append_events(self, events: list[dict]) -> None:
         self._writable()
@@ -229,13 +331,17 @@ def _record(c_or_h: dict, frm: str, to: str, label: str, reason: str, now: datet
 WORK_WORDS = {"parse_reply": "reading the landlord's reply", "source_homes": "finding homes", "send_outreach": "the first message to the landlord",
               "send_follow_up": "the follow-up to the landlord", "place_call": "the verification call", "submit_claim": "the Nearsite submission"}
 SWITCH_WORDS = {"send_outreach": "texts", "send_follow_up": "texts", "place_call": "calls", "submit_claim": "Nearsite saves"}
+SITE_WORDS = "a person sends site messages, not the agent"   # why a message through a listing site is held
 
 
-def _work_wait(kind: str, status: str, held_by: str | None = None) -> str:
-    """What a person reads on the map while work waits (no internal names)."""
+def _work_wait(kind: str, status: str, held_by: str | None = None, site: bool = False) -> str:
+    """What a person reads on the map while work waits (no internal names). `site`: the message can only go
+    through the listing site (the landlord has no number), so the reason names site messages, not texts."""
     what = WORK_WORDS.get(kind, kind.replace("_", " "))
     if status == "held_switch_off" and held_by == SW.HELD_BY:
         return f"{what}: waiting for {SW.WAIT_WORDS}"
+    if status == "held_switch_off" and site:
+        return f"{what}: ready, held because {SITE_WORDS}"
     if status == "held_switch_off":
         return f"{what}: ready, held because {SWITCH_WORDS.get(kind, 'this step')} are switched off"
     if status == "blocked_by_checker":
@@ -284,6 +390,8 @@ HELD_WHAT = {"send_outreach": "First message to the landlord", "send_follow_up":
              "place_call": "Verification call", "submit_claim": "Nearsite submission"}
 WORK_CHANNEL = {"send_outreach": "quo_text", "send_follow_up": "quo_text", "place_call": "sona_call", "submit_claim": "submit"}
 ID_KEYS = ("event_id", "message_id", "call_id", "inbox_id")
+APPLIED_KEEP = 400     # how many applied events a claim remembers (newest last), so the same one again is seen
+COUNTED = ("homes_scored", "outreach_sent", "landlord_message", "landlord_reply", "call_attempt", "call_result")   # twice would count twice
 ANSWERS = ("approved", "hold", "reject")
 ANSWER_WORDS = {"approved": "approved", "hold": "put this on hold", "reject": "turned this down", "waiting": "took back their answer"}
 
@@ -345,6 +453,26 @@ def _occurrence(event: dict):
     return {k: v for k, v in event.items() if k not in ("claim", "now", SW.FACT)}
 
 
+def _once(ck: str, hk: str | None, event: dict) -> str | None:
+    """The mark of an event that can be told from every other one, else None.
+
+    An event with a mark is applied once: handed over again (a webhook sent twice, a report made twice, a row
+    read twice) it changes nothing: no row, no count, no move, whether the live switches are on or off.
+
+    An event is told apart by its own id (a message id, a call id, an inbox row's id). The kind of event is part
+    of the mark, so a call placed and that call's result, which share a call id, are two events. A report that is
+    counted (COUNTED: a message, a call, a reply, a list of homes) and has no id is told apart by everything it
+    says, when it says when it happened (`at`). Any other event without an id has no mark and is applied each
+    time: one that says how things stand (a pick, a switch, an approval) has the last word, and a counted report
+    with no id and no time can't be told from a second one like it. The mark is a hash and says nothing itself."""
+    if event["type"] in ("claim_new", "tick"):
+        return None
+    own = any(event.get(k) not in (None, "") for k in ID_KEYS)
+    if not own and not (event["type"] in COUNTED and event.get("at")):
+        return None
+    return CM.key(ck, hk, "applied", [str(event["type"]), _occurrence(event)])
+
+
 def _person(v) -> str:
     """A person's name, for a row's actor. "agent" and "landlord" are the log's own words for who did a thing,
     so nobody is logged under them: a person with no name, or with one of those, reads "a person"."""
@@ -363,16 +491,22 @@ def _is_nearsite(c: dict) -> bool:
 def held_row(c: dict, cid: str, hk: str | None, kind: str, seq: int, why: str, now_or_at) -> dict:
     """The row for a text, call or submit that was ready but did not go out. `why` is "live" (that step's live
     switch is off) or "search" (nobody has turned on Search furnished homes). One row per step and reason: the key
-    is the step itself, so a step that is held again, or reported while held, adds nothing."""
+    is the step itself, so a step that is held again, or reported while held, adds nothing.
+
+    A message to a landlord with no number can only go through the listing site. Its reason names site messages,
+    not texts: a person sends those, whatever the text switch says."""
     what = HELD_WHAT[kind] if kind != "submit_claim" or _is_nearsite(c) else "Email submission"
+    channel = _channel(c, hk, kind)
     if why == "search":
         words = f"waiting for {SW.WAIT_WORDS}"
+    elif channel == "site_message":
+        words = SITE_WORDS
     elif kind == "submit_claim" and not _is_nearsite(c):
         words = "submitting is switched off"
     else:
         words = f"{SWITCH_WORDS[kind]} are switched off"
     return CM.row(claim_id=SW.key_of(cid), home_key=hk, what="work_held", occurrence=[kind, seq, why],
-                  at=now_or_at if isinstance(now_or_at, str) else _iso(now_or_at), channel=_channel(c, hk, kind),
+                  at=now_or_at if isinstance(now_or_at, str) else _iso(now_or_at), channel=channel,
                   direction="none", actor=CM.AGENT, summary=f"{what} held: {words}")
 
 
@@ -396,10 +530,15 @@ def _outward(state: dict, c: dict, cid: str, hk: str | None, kind: str, seq: int
         _log(state, held_row(c, cid, hk, kind, seq, "live", at))
 
 
-def _has_phone(h: dict) -> bool:
-    """Is there a number for this landlord? The same four places the map's cockpit looks."""
+def _phone(h: dict):
+    """The number for this landlord, or None. The same four places the map's cockpit looks, in its order."""
     f, home = h.get("facts") or {}, h.get("home") or {}
-    return any(v not in (None, "") for v in (f.get("landlord_phone"), f.get("found_phone"), home.get("landlord_phone"), home.get("listing_phone")))
+    return next((v for v in (f.get("landlord_phone"), f.get("found_phone"), home.get("landlord_phone"), home.get("listing_phone"))
+                 if v not in (None, "")), None)
+
+
+def _has_phone(h: dict) -> bool:
+    return _phone(h) is not None
 
 
 def site_message_problem(h: dict) -> str | None:
@@ -550,7 +689,8 @@ def _walk(kind: str, node_of: Callable[[], str], set_node: Callable[[str], None]
                 ok, why = e.guard(view, home, facts, cfg, now)
                 if ok and not done:
                     item = _queue(state, cid, hk, e, why, seq_fn(e, facts), cfg, env, now, events)
-                    waiting = waiting or _work_wait(e.work, item["status"], item.get("held_by"))
+                    waiting = waiting or _work_wait(e.work, item["status"], item.get("held_by"),
+                                                    site=e.work in WORK_CHANNEL and _channel(state["claims"][cid], hk, e.work) == "site_message")
                     if e.src == e.dst:
                         continue
                     break
@@ -682,11 +822,13 @@ def _ingest(store, event: dict, now: datetime | None = None, cfg: dict | None = 
 
 
 def inbox_event(row: dict) -> tuple[str, dict]:
-    """One agent_inbox row -> (claim id as '<source>:<ref>', event). Refuses anything the map may not send.
+    """One agent_inbox row -> (the claim's one id, event). Refuses anything the map may not send.
 
-    The same reading as router.from_inbox, plus the person action `site_message_sent` (a person sent a
-    listing-site message from their own account). The row's id goes along as the event's own id, so the same
-    row handled twice writes one comms row."""
+    The one reading of an inbox row: the file store, the Supabase store and the runtime's router all use it.
+    A person's actions are drop, resume and `site_message_sent` (they sent a listing-site message from their own
+    account). The row's id goes along as the event's own id, so the same row handled twice is applied once: the
+    second time changes nothing and is not an error.
+    The time on the row is kept as `acted_at`, for the record; it is never the clock the claim is judged by."""
     t = row["type"]
     if t not in INBOX_TYPES:
         raise ValueError(f"the map can't send {t}")
@@ -714,7 +856,7 @@ def inbox_event(row: dict) -> tuple[str, dict]:
         ev.update(home=row["home_key"], action=p["action"])
         if p["action"] == "resume":
             ev["resume_to"] = p.get("resume_to")
-    return SW.key_of(row["claim_id"]), ev
+    return claim_key(str(row["claim_id"])), ev
 
 
 def consume_inbox(store, rows, mark: Callable[[int, str | None], None], now: datetime | None = None,
@@ -736,12 +878,13 @@ def consume_inbox(store, rows, mark: Callable[[int, str | None], None], now: dat
 
 
 def _known(state: dict, cid: str) -> str:
-    """The id a claim is kept under. The file store keeps a Nearsite request under its bare number; the map,
-    the inbox and the runtime say '<source>:<ref>'. Either finds the claim."""
+    """The id a claim is kept under in `state`. A claim is kept under its one id, '<source>:<ref>', which is what
+    the map, the inbox and the runtime say. A bare id (a person at the command line, an agent's report, state
+    built by hand) is a Nearsite request and finds the same claim."""
     if cid in state["claims"]:
         return cid
-    want = SW.key_of(cid)
-    return next((k for k in state["claims"] if SW.key_of(k) == want), cid)
+    want = claim_key(cid)
+    return next((k for k in state["claims"] if claim_key(k) == want), want)
 
 
 def apply_event(state: dict, event: dict, now: datetime, cfg: dict | None = None, env: dict | None = None) -> dict:
@@ -752,7 +895,9 @@ def apply_event(state: dict, event: dict, now: datetime, cfg: dict | None = None
     k, cid = event["type"], str(event.get("claim"))
     if k == "claim_new":
         cl = event["claim_record"]
-        cid = str(cl.get("nearsite_claim_id") or cl.get("claim_ref"))
+        if not (cl.get("nearsite_claim_id") or cl.get("claim_ref")):
+            raise ValueError("a new claim needs an id (nearsite_claim_id, or claim_source and claim_ref)")
+        cid = _known(state, claim_key(cl))   # kept under its one id, '<source>:<ref>', in every store
         if cid not in state["claims"]:
             state["claims"][cid] = {"claim": cl, "stage": "new", "facts": {}, "homes": {}, "history": [], "created_at": _iso(now)}
     cid = _known(state, cid)
@@ -766,6 +911,11 @@ def apply_event(state: dict, event: dict, now: datetime, cfg: dict | None = None
     if k in HOME_EVENTS and h is None:
         raise KeyError(f"{k} needs a home")
     ck, at = SW.key_of(cid), _at(event, now)
+    once = _once(ck, hk, event)
+    if once and once in (c.get("applied") or ()):
+        # The same event again: it was applied the first time, so nothing is changed now.
+        return {"at": _iso(now), "kind": "ingest_repeat", "claim": cid, "home": hk,
+                "data": {"type": k, "why": "the same event was already applied; nothing was changed"}}
 
     if k == "homes_scored":
         new = []
@@ -900,8 +1050,126 @@ def apply_event(state: dict, event: dict, now: datetime, cfg: dict | None = None
         pass
     else:
         raise ValueError(f"unknown event type {k}")
+    if once:   # only now: an event that was refused above is not remembered
+        c["applied"] = [*(c.get("applied") or []), once][-APPLIED_KEEP:]
     return {"at": _iso(now), "kind": "ingest_" + k, "claim": cid, "home": hk,
             "data": {kk: vv for kk, vv in event.items() if kk not in ("type", "claim", "home", "claim_record", "now")}}
+
+
+# ================================================================ what the map reads
+# One short picture of a claim for agent_state, the table the map reads (map_agent_state for the claim's panel,
+# map_agent_cockpit for the cockpit). Every store and the LangGraph runtime build it here, so there is one
+# definition of it. tests/db/cockpit_contract.test.mjs runs the map's own function on what this code writes.
+SITE_MESSAGE = "site_message"     # how a home at the site-message step is shown. Shown only: it is not a node of the graph
+SITE_MESSAGE_LABEL = "Site message ready"
+SITE_MESSAGE_WAIT = "a person to send it from the listing site (Send all in the map)"
+DRAFT_STEPS = ("accepted", SITE_MESSAGE, "messaged")
+HOME_SOURCES = {"internal": "internal", "property_db": "internal", "ours": "internal",
+                "furnished_finder": "furnished_finder", "furnishedfinder": "furnished_finder", "zillow": "zillow"}
+
+
+def _text(v, limit: int) -> str | None:
+    """A piece of text for the map: cut to `limit`. Anything that is not text, or is blank, is left out."""
+    return v.strip()[:limit] if isinstance(v, str) and v.strip() else None
+
+
+def masked_phone(h: dict) -> str | None:
+    """The landlord's number as the map may see it: '***' and the last four digits, or None when there is no
+    number. The map only needs to know there is one. A number too short to hide shows no digits at all."""
+    v = _phone(h)
+    if v is None:
+        return None
+    digits = "".join(ch for ch in str(v) if ch in "0123456789")
+    return "***" + (digits[-4:] if len(digits) >= 8 else "")
+
+
+def home_source(home: dict) -> str:
+    """Where a home came from, in the map's words: internal, furnished_finder, zillow, or other.
+    A home that names no source is one of ours (the rule scoring uses)."""
+    src = home.get("source")
+    if src in (None, ""):
+        return "internal"
+    return HOME_SOURCES.get(str(src).strip().lower().replace("-", "_").replace(" ", "_"), "other")
+
+
+def shown_step(h: dict) -> str:
+    """The step a home is shown at. It is the home's node on the graph, except for a home that can only be
+    reached through its listing site:
+
+    - at the site-message step (accepted, no number, a listing page, no first message yet) it reads
+      `site_message`: a person sends that message, from their own account;
+    - once a person has sent it, it reads `messaged` straight away. The graph's own first-message rule moves it
+      there on its next pass.
+
+    A home with a number never reads `site_message`: its first message is a text."""
+    if site_message_problem(h) is None:
+        return SITE_MESSAGE
+    if h.get("status") == "accepted" and (h.get("facts") or {}).get("site_message_sent") is True:
+        return "messaged"
+    return h["status"]
+
+
+def approvals_shown(c: dict, cfg: dict | None = None) -> dict:
+    """Where each approver stands, by the approver's key in config approvals.people: approved, waiting, hold or
+    reject. With a config, every approver a submit needs is there (waiting until they answer), and an answer
+    from anyone the config does not name is left out."""
+    got = (c.get("facts") or {}).get("approvals")
+    got = got if isinstance(got, dict) else {}
+    word = lambda v: v if isinstance(v, str) and v in ANSWERS else "waiting"  # noqa: E731
+    if cfg is None:
+        return {k: word(v) for k, v in got.items() if isinstance(k, str)}
+    people, need = (cfg.get("approvals") or {}).get("people") or {}, A.required(cfg)
+    return {k: word(got.get(k)) for k in need + sorted(k for k in got if isinstance(k, str) and k in people and k not in need)}
+
+
+def _home_shown(c: dict, h: dict, cfg: dict | None) -> dict:
+    home, f, step = h.get("home") or {}, h.get("facts") or {}, shown_step(h)
+    draft = None
+    if cfg is not None and step in DRAFT_STEPS:
+        try:
+            draft = MSG.in_app_draft(c.get("claim") or {}, {**home, **f}, cfg)
+        except (KeyError, TypeError, ValueError):
+            draft = None   # no message can be written from this config: the home shows none, and nothing is sent
+    address = _text(f.get("address"), 300) or _text(home.get("address"), 300)
+    facts = {"lookup_done": f.get("lookup_done") is True, "site_message_sent": f.get("site_message_sent") is True, "draft_message": draft}
+    if _has_phone(h):
+        facts["landlord_phone"] = masked_phone(h)   # never the number itself
+    as_on_graph = step == h["status"]
+    return {"status": step,
+            "label": SITE_MESSAGE_LABEL if step == SITE_MESSAGE else G.HOME_NODES[step].label if step in G.HOME_NODES else step,
+            "waiting_on": h.get("waiting_on") if as_on_graph else SITE_MESSAGE_WAIT if step == SITE_MESSAGE else None,
+            "draft": draft,
+            "home": {"title": _text(home.get("title"), 200) or address, "address": address, "source": home_source(home),
+                     "listing_url": _text(home.get("listing_url"), 2000) or _text(home.get("url"), 2000)},
+            "facts": facts}
+
+
+def projection(c: dict, work=None, cfg: dict | None = None) -> dict:
+    """What the map shows for a claim: its stage, what it waits on, where each approver stands, and each home.
+
+    `c` is the claim as the harness keeps it; `work` its work items (a dict or a list). For a home: the step it
+    is shown at (`shown_step`), its label and what it waits on, the landlord message drafted for it (with a
+    config, while the home is waiting for or just had its first message), where it came from, and the few facts
+    the cockpit reads. The landlord's number is never here, only its last four digits, and no other detail of
+    the landlord is."""
+    items = work.values() if isinstance(work, dict) else (work or [])
+    stage = c["stage"]
+    return {"stage": stage, "label": G.CLAIM_NODES[stage].label if stage in G.CLAIM_NODES else stage,
+            "waiting_on": c.get("waiting_on"), "hold": c.get("hold"),
+            "facts": {"approvals": approvals_shown(c, cfg)},
+            "homes": {k: _home_shown(c, h, cfg) for k, h in (c.get("homes") or {}).items()},
+            "held": sorted(w["id"] for w in items if w.get("status") in ("held_switch_off", "blocked_by_checker")),
+            "graph_version": G.GRAPH_VERSION}
+
+
+def state_rows(state: dict, cfg: dict | None = None) -> list[dict]:
+    """The agent_state rows the map reads: one for each claim in `state`, under the claim's one id.
+    Never two rows with one id: a claim kept under a bare id beside the same claim under its one id is left out."""
+    gv = state.get("graph_version") or G.GRAPH_VERSION
+    claims, work = state.get("claims") or {}, list((state.get("work") or {}).values())
+    return [{"claim_id": _own_key(cid, c), "stage": c["stage"], "graph_version": gv,
+             "state": projection(c, [w for w in work if w.get("claim_id") == cid], cfg)}
+            for cid, c in claims.items() if _own_key(cid, c) == cid or _own_key(cid, c) not in claims]
 
 
 # ================================================================ reading it back
@@ -919,15 +1187,19 @@ def summary(state: dict) -> dict:
 
 
 def explain(store, claim_id: str) -> dict:
-    """Where a claim and each home stand on the graph, how they got there, and what they wait on."""
+    """Where a claim and each home stand on the graph, how they got there, and what they wait on.
+    `claim_id` is the claim's one id ('<source>:<ref>') or, for a Nearsite request, its bare number."""
     state = store.load()
-    c = state["claims"][str(claim_id)]
+    cid = _known(state, str(claim_id))
+    if cid not in state["claims"]:
+        raise KeyError(f"unknown claim {cid}")
+    c = state["claims"][cid]
     homes = {}
     for hk, h in c["homes"].items():
         homes[hk] = {"status": h["status"], "label": G.HOME_NODES[h["status"]].label, "waiting_on": h.get("waiting_on"),
                      "path": [f"{e['from']} -> {e['to']} ({e['why']})" for e in h.get("history", [])]}
-    work = [w for w in state["work"].values() if w["claim_id"] == str(claim_id) and w["status"] != "done"]
-    return {"claim": claim_id, "stage": c["stage"], "label": G.CLAIM_NODES[c["stage"]].label, "waiting_on": c.get("waiting_on"),
+    work = [w for w in state["work"].values() if w["claim_id"] == cid and w["status"] != "done"]
+    return {"claim": cid, "stage": c["stage"], "label": G.CLAIM_NODES[c["stage"]].label, "waiting_on": c.get("waiting_on"),
             "hold": c.get("hold"),
             "path": [f"{e['from']} -> {e['to']} ({e['why']})" for e in c.get("history", [])],
             "homes": homes, "open_work": work, "graph_version": state.get("graph_version")}

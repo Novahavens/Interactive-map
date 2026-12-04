@@ -65,6 +65,16 @@ export function homeActions(status: string | null | undefined): { pick: boolean;
 /** Submit is offered only when the claim is ready (a home passed the checker). */
 export const canSubmit = (st: AgentState) => st.enabled && st.stage === "ready";
 
+/**
+ * Which person actions the event route takes, by which features are on. With `agentGraph` on: all of them. With only
+ * `cockpit` on: only "my site message went" (Send all needs it); ticks, Submit, drop and send-back stay with the
+ * agent's own panel, so turning the cockpit on never opens them by the back door.
+ */
+export function eventAllowed(ev: { type: AgentEventType; payload: Record<string, unknown> }, on: { agentGraph: boolean; cockpit: boolean }): boolean {
+  if (on.agentGraph) return true;
+  return on.cockpit && ev.type === "person_action" && ev.payload.action === "site_message_sent";
+}
+
 const HOME_KEY_RE = /^[A-Za-z0-9:_-]{1,80}$/;
 const RESUME_TO = new Set(["messaged", "ok_to_call", "called", "verified"]);
 
