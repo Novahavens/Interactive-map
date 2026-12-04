@@ -4,7 +4,10 @@
     one row per event    homes assigned, text sent, follow-up sent, reply read, call placed, call result,
                          phone lookup, site message sent by a person, approval, submit, a home needing a person
     replay               the same event handled twice writes one row
-    held                 with the live switches off a text, call or submit reads "held", never "sent"
+    applied once         an event with its own id, handed over again, changes nothing: no row, no count, no move,
+                         with the live switches on or off
+    held                 with the live switches off a text, call or submit reads "held", never "sent"; a message
+                         that can only go through a listing site says a person sends it, not that texts are off
     assignments          the claim's row is written when it is first worked and when the searcher changes
     site message sent    the inbox item moves a home on from the site-message step; any other home is refused
 
@@ -83,7 +86,7 @@ class Walk:
         return [r for r in self.store.comms("90003") if channel in (None, r["channel"])]
 
     def home(self, hk):
-        return self.store.load()["claims"]["90003"]["homes"][hk]
+        return self.store.load()["claims"][CLAIM]["homes"][hk]
 
     def accept(self, hk, m=2):
         self.say({"type": "human_pick", "home": hk, "decision": "accept", "by": "Sam Example"}, m)
@@ -316,7 +319,7 @@ def test_claim_submitted_is_one_row(lw, fx):
     lw.tick(16)
     r, = lw.rows("submit")
     assert (r["direction"], r["actor"], r["summary"], r["home_key"], r["at"]) == ("out", "agent", "Claim submitted on Nearsite with 1 home", None, iso(15))
-    assert lw.store.load()["claims"]["90003"]["stage"] == "submitted"
+    assert lw.store.load()["claims"][CLAIM]["stage"] == "submitted"
 
 
 def test_a_home_needing_a_person_is_one_row(lw):
@@ -417,6 +420,101 @@ def test_an_event_with_its_own_id_is_one_row_whatever_else_it_says(lw):
     assert [(r["at"], r["body"]) for r in lw.rows("quo_text")] == [(iso(4), "Hello"), (iso(6), None)]
 
 
+# ================================================================ applied once: the same event again changes nothing
+SAME_AGAIN = {
+    "a text, by its message id": lambda w: {"type": "outreach_sent", "home": w.phone, "message_id": "m-1", "at": iso(30), "text": "Hello"},
+    "a call placed, by its call id": lambda w: {"type": "call_attempt", "home": w.phone, "call_id": "c-1", "at": iso(30)},
+    "a call result, by its call id": lambda w: {"type": "call_result", "home": w.phone, "call_id": "c-1", "answers": {}, "verified": False, "at": iso(30)},
+    "a landlord's message, by its message id": lambda w: {"type": "landlord_message", "home": w.phone, "message_id": "m-2", "text": "Yes", "at": iso(30)},
+    "a reply read, by its event id": lambda w: {"type": "landlord_reply", "home": w.phone, "event_id": "e-1", "available": True, "at": iso(30)},
+    "a submit, by its event id": lambda w: {"type": "submitted", "homes": [w.phone], "event_id": "e-2", "at": iso(30)},
+    "a text with no id, by what it says and when": lambda w: {"type": "outreach_sent", "home": w.phone, "at": iso(30), "text": "Hello"},
+    "a call with no id, by when it was placed": lambda w: {"type": "call_attempt", "home": w.phone, "at": iso(30)},
+    "a landlord's message with no id, by what it says and when": lambda w: {"type": "landlord_message", "home": w.phone, "text": "Yes", "at": iso(30)},
+}
+
+
+@pytest.mark.parametrize("switches", ["every live switch off", "the live switches on"])
+@pytest.mark.parametrize("case", sorted(SAME_AGAIN))
+def test_the_same_event_handed_over_again_changes_nothing(case, switches, request):
+    """No row, no count, no move: the whole saved state and the whole log are the same after as before."""
+    w = request.getfixturevalue("hw" if switches == "every live switch off" else "lw")
+    w.accept(w.phone)
+    event = SAME_AGAIN[case](w)
+    assert w.say(event, 30)["kind"] == "ingest_" + event["type"]
+    state, rows = w.store.state_path.read_text(), w.rows()
+    for m in (31, 45):
+        again = w.say(dict(event), m)                                          # a webhook sent twice, a report made twice
+        assert (again["kind"], again["data"]["type"]) == ("ingest_repeat", event["type"]) and "nothing was changed" in again["data"]["why"]
+    assert w.store.state_path.read_text() == state and w.rows() == rows
+    w.tick(46)
+    after = w.rows()
+    w.say(dict(event), 47)
+    w.tick(48)
+    assert w.rows() == after                                                   # and nothing it could have set off later
+
+
+def test_with_every_live_switch_off_a_text_or_call_reported_twice_is_held_once_and_counted_once(hw):
+    hw.accept(hw.phone)
+    before = len(hw.rows())
+    text = {"type": "outreach_sent", "home": hw.phone, "message_id": "m-1", "at": iso(30)}
+    for m, said in ((30, text), (31, text), (32, {**text, "at": iso(32), "text": "Said another way"})):   # one message id: one message
+        hw.say(said, m)
+    assert len(hw.rows()) == before and hw.home(hw.phone)["facts"]["messages_sent"] == 1
+    hw.tick(33)
+    assert hw.home(hw.phone)["status"] == "messaged"
+    assert [r["summary"] for r in hw.rows("quo_text")] == ["First message to the landlord held: texts are switched off"]   # no follow-up row
+    call = {"type": "call_attempt", "home": hw.phone, "call_id": "c-1", "at": iso(34)}
+    for m in (34, 35):
+        hw.say(call, m)
+    result = {"type": "call_result", "home": hw.phone, "call_id": "c-1", "answers": {}, "verified": False, "at": iso(36)}
+    for m in (36, 37):
+        hw.say(result, m)                                                      # the same call's result is another event, taken once too
+    f = hw.home(hw.phone)["facts"]
+    assert (f["call_attempts"], f["call_done"]) == (2, True)                   # one for the call placed, one for its result: as before
+    assert [r["summary"] for r in hw.rows("sona_call")] == ["Verification call held: calls are switched off", "Call result: the details were not confirmed"]
+    hw.say({**text, "message_id": "m-2", "at": iso(60 * 26)}, 60 * 26)         # another message is another event
+    assert hw.home(hw.phone)["facts"]["messages_sent"] == 2 and said_sent(hw.rows()) == []
+
+
+def test_only_an_event_that_can_be_told_apart_is_taken_once(hw):
+    hw.accept(hw.phone)
+    for m in (30, 31):                                                         # no id and no time: nothing tells the two apart, so both count
+        assert hw.say({"type": "call_attempt", "home": hw.phone}, m)["kind"] == "ingest_call_attempt"
+    assert hw.home(hw.phone)["facts"]["call_attempts"] == 2
+    for decision in ("accept", "decline", "accept"):                           # how things stand, not a count: with no id the last word wins
+        hw.say({"type": "human_pick", "home": hw.listing, "decision": decision, "by": "Sam Example", "at": iso(32)}, 33)
+    assert hw.home(hw.listing)["facts"]["pick"] == "accept"
+    for on in (True, False, True):
+        hw.say({"type": "search_switch", "on": on, "by": "Sam Example", "at": iso(34)}, 35)
+    assert hw.store.load()["claims"][CLAIM]["facts"]["search_switch"]["on"] is True
+    assert hw.store.load()["claims"][CLAIM].get("applied", []) == []          # none of these is remembered
+
+
+def test_an_event_that_was_refused_is_not_remembered_and_the_memory_is_short(hw, monkeypatch):
+    sent = {"type": "person_action", "home": hw.listing, "action": "site_message_sent", "by": "Sam Example", "inbox_id": 7, "at": iso(6)}
+    with pytest.raises(ValueError, match="not at the site-message step"):
+        hw.say(sent, 6)                                                        # nobody accepted the home yet
+    hw.accept(hw.listing, m=7)
+    assert hw.say(sent, 9)["kind"] == "ingest_person_action" and hw.home(hw.listing)["facts"]["site_message_sent"] is True
+    assert hw.say(sent, 10)["kind"] == "ingest_repeat" and hw.home(hw.listing)["facts"]["messages_sent"] == 1
+    monkeypatch.setattr(H, "APPLIED_KEEP", 3)
+    for i in range(5):
+        hw.say({"type": "landlord_message", "home": hw.listing, "message_id": f"m-{i}", "text": "Hello", "at": iso(11)}, 11)
+    kept = hw.store.load()["claims"][CLAIM]["applied"]
+    assert len(kept) == 3 and all(k.startswith("applied:") and "m-" not in k and "Sam" not in k for k in kept)   # marks, not the events
+    assert hw.say({"type": "landlord_message", "home": hw.listing, "message_id": "m-4", "text": "Hello", "at": iso(11)}, 12)["kind"] == "ingest_repeat"
+
+
+def test_the_same_inbox_row_read_again_is_done_and_changes_nothing(hw):
+    hw.accept(hw.listing)
+    assert consume(hw, [inbox_row(hw.listing)]) == ({"applied": 1, "refused": 0}, {7: None})
+    state, rows = hw.store.state_path.read_text(), hw.rows()
+    assert consume(hw, [inbox_row(hw.listing)], m=30) == ({"applied": 1, "refused": 0}, {7: None})   # its mark was lost, so it came again
+    assert hw.store.state_path.read_text() == state and hw.rows() == rows
+    assert "a first message was already recorded" in consume(hw, [inbox_row(hw.listing, id_=8)], m=31)[1][8]   # another row for that home is refused
+
+
 # ================================================================ held: never "sent" while a switch is off
 def said_sent(rows):
     """The agent's rows that read as gone out."""
@@ -435,6 +533,32 @@ def test_with_every_live_switch_off_a_text_is_held_not_sent(hw):
     assert [x["summary"] for x in hw.rows("quo_text")] == ["First message to the landlord held: texts are switched off",
                                                          "Follow-up to the landlord held: texts are switched off"]
     assert said_sent(hw.rows()) == [] and all(x["body"] is None for x in hw.rows("quo_text"))
+
+
+def test_a_site_message_that_is_held_names_site_messages_not_texts(hw):
+    hw.accept(hw.listing)                                                      # no number: only the listing site reaches this landlord
+    r, = hw.rows("site_message")
+    assert (r["direction"], r["actor"], r["home_key"]) == ("none", "agent", hw.listing)
+    assert r["summary"] == "First message to the landlord held: a person sends site messages, not the agent"
+    assert "text" not in r["summary"] and said_sent(hw.rows()) == []
+    assert hw.home(hw.listing)["waiting_on"] == "the first message to the landlord: ready, held because a person sends site messages, not the agent"
+    hw.accept(hw.phone, m=4)                                                   # a landlord with a number: the reason is still the text switch
+    assert [x["summary"] for x in hw.rows("quo_text")] == ["First message to the landlord held: texts are switched off"]
+    assert hw.home(hw.phone)["waiting_on"] == "the first message to the landlord: ready, held because texts are switched off"
+    consume(hw, [inbox_row(hw.listing)])                                       # a person sent it; a day on, the follow-up is held the same way
+    hw.tick(8)
+    hw.tick(60 * 25)
+    assert [x["summary"] for x in hw.rows("site_message") if "held" in x["summary"]] == [
+        "First message to the landlord held: a person sends site messages, not the agent",
+        "Follow-up to the landlord held: a person sends site messages, not the agent"]
+
+
+def test_a_site_message_waiting_for_the_search_switch_still_says_so(tmp_path, claims, switch_cfg):
+    w = Walk(tmp_path / "w", claims, live(switch_cfg, "quo_texts"), ON)        # nobody turned on Search: that is the reason given
+    w.accept(w.listing)
+    assert [r["summary"] for r in w.rows("site_message")] == [
+        "First message to the landlord held: waiting for someone to turn on Search furnished homes in the map"]
+    assert w.home(w.listing)["waiting_on"] == "the first message to the landlord: waiting for someone to turn on Search furnished homes in the map"
 
 
 def test_with_every_live_switch_off_a_whole_walk_holds_every_outward_step(hw, fx):
@@ -485,7 +609,7 @@ def test_a_step_waiting_for_the_search_switch_is_held_and_says_why(tmp_path, cla
         "First message to the landlord held: waiting for someone to turn on Search furnished homes in the map"]
     w.say({"type": "search_switch", "on": True, "by": "Sam Example", "at": iso(4)}, 4)
     w.tick(5)
-    assert w.store.load()["work"][f"90003:{w.phone}:send_outreach:0"]["status"] == "queued"
+    assert w.store.load()["work"][f"{CLAIM}:{w.phone}:send_outreach:0"]["status"] == "queued"
     w.say({"type": "outreach_sent", "home": w.phone, "at": iso(6)}, 6)
     assert [r["summary"] for r in w.rows("quo_text")][-1] == "First message sent to the landlord"
 
@@ -518,6 +642,8 @@ def test_the_simulation_and_the_dry_run_never_log_a_send(tmp_path):
     preview = json.loads((tmp_path / "dry" / "dry_run_report.json").read_text())["comms_preview"]
     assert preview["said_sent_by_agent"] == [] and "Site message sent with Send all" in [r["summary"] for r in preview["rows"]]
     assert "held: texts are switched off" in dry.stdout
+    held_site = [line for line in dry.stdout.splitlines() if "site_message" in line and "held" in line]
+    assert held_site and all("a person sends site messages" in line and "texts" not in line for line in held_site)
 
 
 def test_the_command_line_shows_the_log_and_takes_inbox_rows(hw, tmp_path):
@@ -594,7 +720,7 @@ def test_site_message_sent_moves_the_home_on_and_logs_the_person(hw):
     hw.tick(8)
     h = hw.home(hw.listing)
     assert h["status"] == "messaged" and (h["history"][-1]["from"], h["history"][-1]["to"]) == ("accepted", "messaged")   # the graph's own first-message rule
-    assert hw.store.load()["work"][f"90003:{hw.listing}:send_outreach:0"]["status"] == "done"
+    assert hw.store.load()["work"][f"{CLAIM}:{hw.listing}:send_outreach:0"]["status"] == "done"
 
 
 def test_site_message_sent_reads_a_payload_sent_as_text_and_names_nobody_it_does_not_know(hw):
@@ -684,7 +810,7 @@ def test_the_inbox_still_takes_a_pick_a_drop_and_a_send_back(hw):
                               {"id": 4, "claim_id": CLAIM, "home_key": None, "type": "submit_pressed", "payload": {}},
                               {"id": 5, "claim_id": CLAIM, "home_key": hw.listing, "type": "human_pick", "payload": {"decision": "maybe"}}])
     assert out == {"applied": 2, "refused": 1} and "decision must be accept or decline" in marks[5]
-    assert hw.home(hw.phone)["facts"]["pick"] == "accept" and hw.store.load()["claims"]["90003"]["facts"]["submit_pressed"] is True
+    assert hw.home(hw.phone)["facts"]["pick"] == "accept" and hw.store.load()["claims"][CLAIM]["facts"]["submit_pressed"] is True
     _, ev = H.inbox_event({"id": 6, "claim_id": CLAIM, "home_key": hw.phone, "type": "person_action", "payload": {"action": "resume", "resume_to": "verified"}})
     assert (ev["action"], ev["resume_to"]) == ("resume", "verified")
 
@@ -749,7 +875,8 @@ def test_rows_wait_and_say_why_until_the_tables_are_there(claims, cfg):
     st = supabase_walk(rest, claims, cfg)
     r1 = H.tick(st, cfg, at(3), env=OFF)
     assert r1["comms"]["why"] == "the comms log could not be written (RuntimeError)" and r1["comms"]["written"] == 0 and r1["comms"]["waiting"] == 3
-    assert rest.tables["agent_state"]["90003"]["state"]["homes"]            # the claim's state was saved all the same
+    assert rest.tables["agent_state"][CLAIM]["state"]["homes"]              # the claim's state was saved all the same
+    assert rest.tables["agent_state"]["__state__:" + CLAIM]["state"]["claim"]["nearsite_claim_id"] == "90003"
     meta = rest.tables["agent_state"]["__meta__"]["state"]
     assert len(meta["comms"]) == 2 and list(meta["assignments"]) == [CLAIM]
     r2 = H.tick(st, cfg, at(4), env=OFF)
@@ -863,6 +990,25 @@ def test_the_runtime_logs_a_send_only_when_that_switch_is_live(tmp_path, claims,
         ("submit", "out", "Claim submitted on Nearsite with 1 home")]
     assert rows[1]["body"] == "Hello" and not [x for x in rows if "held" in x["summary"]]
     assert ob.assignments()[CLAIM]["searcher"] is None and ob.assignments()[CLAIM]["updated_at"] == T0.isoformat()
+
+
+@pytest.mark.parametrize("switches", ["every live switch off", "the live switches on"])
+def test_the_runtime_takes_an_event_with_its_own_id_once(switches, tmp_path, claims, cfg, on):
+    r, ob, _ = R.local(str(tmp_path / "rt.db"), *((cfg, OFF) if switches == "every live switch off" else (on, ON)))
+    hs = three_homes(claims)
+    k = hs[0]["home_key"]
+    r.start(record(claims), T0)
+    r.send("90003", {"type": "homes_scored", "homes": hs, "now": iso(1)})
+    r.send("90003", {"type": "human_pick", "home": k, "decision": "accept", "now": iso(2)})
+    home = lambda: r.app.get_state(r.config("90003")).values["c"]["homes"][k]  # noqa: E731
+    text = {"type": "outreach_sent", "home": k, "message_id": "m-1", "at": iso(3)}
+    r.send("90003", {**text, "now": iso(3)})
+    rows, was = ob.comms("90003"), json.dumps(home(), sort_keys=True)
+    for m in (4, 5):
+        r.send("90003", {**text, "now": iso(m)})                               # the same message, reported again
+    assert ob.comms("90003") == rows and json.dumps(home(), sort_keys=True) == was
+    assert (home()["facts"]["messages_sent"], home()["status"]) == (1, "messaged")
+    assert len([x for x in rows if x["channel"] == "quo_text"]) == 1           # one line for the one message: held, or sent
 
 
 def test_the_runtime_takes_site_message_sent_from_the_inbox(tmp_path, claims, cfg):

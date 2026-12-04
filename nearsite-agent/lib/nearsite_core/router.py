@@ -1,6 +1,7 @@
 """Turns outside events into resumes of the right claim thread.
 
     map tick / X / Submit / send back   agent_inbox row          -> human_pick / submit_pressed / person_action
+    map Send all (a person sent it)     agent_inbox row          -> person_action site_message_sent
     Slack Approve (approvers in config) agent_approvals rows     -> approvals, then submission_approvals rows
     Quo message from a landlord          webhook payload          -> landlord_message (STOP honoured at once)
     Nearsite feed / expiry               scheduled sweep          -> start / tick
@@ -14,9 +15,11 @@ from datetime import datetime, timezone
 from typing import Callable, Iterable
 
 from . import approvals as A
-from .runtime import Runtime, claim_key
+from . import harness as H
+from . import runtime as R
+from .runtime import Runtime, claim_key  # noqa: F401  (claim_key: the one id of a claim, kept here for callers)
 
-INBOX_TYPES = {"human_pick", "submit_pressed", "person_action"}
+INBOX_TYPES = set(H.INBOX_TYPES)
 
 
 def _when(v) -> str | None:
@@ -34,44 +37,20 @@ def _when(v) -> str | None:
 
 
 def from_inbox(row: dict) -> tuple[str, dict]:
-    """One agent_inbox row -> (claim key, event). Refuses anything the map may not send."""
-    t = row["type"]
-    if t not in INBOX_TYPES:
-        raise ValueError(f"the map can't send {t}")
-    p = row.get("payload") or {}
-    if isinstance(p, str):
-        p = json.loads(p)
-    ev: dict = {"type": t, "by": row.get("created_by")}
-    if _when(row.get("created_at")):
-        ev["acted_at"] = _when(row.get("created_at"))
-    if t == "human_pick":
-        if p.get("decision") not in ("accept", "decline"):
-            raise ValueError("decision must be accept or decline")
-        ev.update(home=row["home_key"], decision=p["decision"])
-    elif t == "person_action":
-        if p.get("action") not in ("drop", "resume"):
-            raise ValueError("action must be drop or resume")
-        ev.update(home=row["home_key"], action=p["action"], resume_to=p.get("resume_to"))
-    return claim_key(row["claim_id"]), ev
+    """One agent_inbox row -> (claim key, event). Refuses anything the map may not send.
+
+    The reading is the harness's own (harness.inbox_event), so the runtime takes exactly the rows the file and
+    Supabase stores take: a tick or X, Submit, and a person's drop, send-back or `site_message_sent` (they sent
+    a listing-site message with the map's Send all). Any other action is refused, and so is any other type."""
+    return H.inbox_event(row)
 
 
 def consume_inbox(rt: Runtime, rows: Iterable[dict], mark: Callable[[int, str | None], None],
                   now: datetime | None = None) -> dict:
-    """Applies each unprocessed inbox row once, oldest first. `mark(id, error)` records it as done.
-    `now` is the processing time (the wall clock unless a caller or test fixes it)."""
-    done, failed = 0, 0
-    for row in sorted(rows, key=lambda r: r["id"]):
-        try:
-            key, ev = from_inbox(row)
-            if now:
-                ev["now"] = now.isoformat()
-            rt.send(key, ev)
-            mark(row["id"], None)
-            done += 1
-        except Exception as e:  # a bad row is recorded and skipped, never retried forever
-            mark(row["id"], f"{type(e).__name__}: {e}")
-            failed += 1
-    return {"applied": done, "refused": failed}
+    """Applies each unprocessed inbox row once, oldest first. `mark(id, error)` records it as done: a refused
+    row gets the reason as its error and changes nothing. `now` is the processing time (the wall clock unless
+    a caller or test fixes it). One implementation, in the runtime."""
+    return R.consume_inbox(rt, rows, mark, now)
 
 
 def on_approvals(rt: Runtime, batch: dict, rows: list[dict], cfg: dict, now: datetime | None = None) -> dict:
@@ -95,7 +74,10 @@ STOP_WORDS = {"stop", "stop all", "unsubscribe", "cancel", "end", "quit"}
 
 def from_quo_message(payload: dict, find_home: Callable[[str], tuple[str, str] | None]) -> tuple[str, dict] | None:
     """Quo 'message.received' webhook -> landlord_message for the home whose landlord texted.
-    `find_home(phone)` returns (claim key, home key) for an open outreach thread, or None."""
+    `find_home(phone)` returns (claim key, home key) for an open outreach thread, or None.
+
+    The message's own id goes along as `message_id`, so a webhook Quo sends again is applied once (the harness
+    takes an event with its own id once)."""
     if payload.get("type") != "message.received":
         return None
     obj = (payload.get("data") or {}).get("object") or {}
@@ -105,6 +87,8 @@ def from_quo_message(payload: dict, find_home: Callable[[str], tuple[str, str] |
         return None
     key, home = hit
     ev = {"type": "landlord_message", "home": home, "text": text, "at": obj.get("createdAt")}
+    if obj.get("id") not in (None, ""):
+        ev["message_id"] = str(obj["id"])
     if text.strip().lower() in STOP_WORDS:
         ev["stop"] = True
     return key, ev
@@ -115,7 +99,8 @@ def sweep(rt: Runtime, open_claims: Iterable[str], now: datetime | None = None) 
 
 
 def pg_projector(conn) -> Callable[[str, dict], None]:
-    """Writes each claim's projection to agent_state, which the map reads (map_agent_state)."""
+    """Writes each claim's projection to agent_state under the claim's one id ('<source>:<ref>'), which the map
+    reads (map_agent_state for the claim's panel, map_agent_cockpit for the cockpit)."""
     def project(key: str, proj: dict) -> None:
         with conn.cursor() as cur:
             cur.execute("""insert into agent_state (claim_id, stage, state, graph_version, updated_at)

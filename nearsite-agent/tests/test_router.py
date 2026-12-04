@@ -67,6 +67,26 @@ def test_quo_stop_drops_the_home_at_once(rt, claims):
     assert rt.app.get_state(rt.config(key)).values["c"]["homes"][k]["status"] == "dropped"
 
 
+def test_a_quo_webhook_sent_again_is_one_message(rt, claims):
+    """Quo sends a webhook again when it gets no answer in time. The message's own id makes it one event."""
+    rt.start(rec(claims), T0)
+    rt.send("90003", {"type": "homes_scored", "homes": homes(claims), "now": at(1)})
+    k = homes(claims)[0]["home_key"]
+    rt.send("90003", {"type": "human_pick", "home": k, "decision": "accept", "now": at(2)})
+    rt.send("90003", {"type": "outreach_sent", "home": k, "at": at(3), "now": at(3)})
+    find = lambda phone: ("nearsite:90003", k) if phone == "+15550100000" else None  # noqa: E731
+    hook = lambda id_, text: {"type": "message.received", "data": {"object": {"id": id_, "from": "+15550100000", "text": text, "createdAt": at(4)}}}  # noqa: E731
+    key, ev = Rt.from_quo_message(hook("EXAMPLE-MSG-1", "Yes it is free"), find)
+    assert ev == {"type": "landlord_message", "home": k, "text": "Yes it is free", "at": at(4), "message_id": "EXAMPLE-MSG-1"}
+    for m in (4, 5, 6):
+        rt.send(key, {**Rt.from_quo_message(hook("EXAMPLE-MSG-1", "Yes it is free"), find)[1], "now": at(m)})
+    said = lambda: rt.app.get_state(rt.config(key)).values["c"]["homes"][k]["facts"]["unparsed_messages"]  # noqa: E731
+    assert [x["text"] for x in said()] == ["Yes it is free"]
+    rt.send(key, {**Rt.from_quo_message(hook("EXAMPLE-MSG-2", "Yes it is free"), find)[1], "now": at(7)})   # another message that says the same
+    assert [x["text"] for x in said()] == ["Yes it is free", "Yes it is free"]
+    assert "message_id" not in Rt.from_quo_message({"type": "message.received", "data": {"object": {"from": "+15550100000", "text": "hi"}}}, find)[1]
+
+
 def test_a_normal_reply_queues_the_outreach_agent_to_read_it(rt, claims):
     rt.start(rec(claims), T0)
     rt.send("90003", {"type": "homes_scored", "homes": homes(claims), "now": at(1)})

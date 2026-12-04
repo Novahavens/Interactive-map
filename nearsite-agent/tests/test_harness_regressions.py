@@ -14,8 +14,8 @@ def test_claim_goes_back_when_its_only_ready_home_drops(seeded, fx, cfg):
     store, hks = seeded
     hk = _walk_to_called(store, hks, fx, cfg)
     H.tick(store, cfg, at(7), env={})
-    assert store.load()["claims"]["90003"]["stage"] == "ready"
-    s = store.load(); s["claims"]["90003"]["homes"][hk]["facts"]["photos_url"] = ""; store.save(s)   # landlord pulls photos
+    assert store.load()["claims"]["nearsite:90003"]["stage"] == "ready"
+    s = store.load(); s["claims"]["nearsite:90003"]["homes"][hk]["facts"]["photos_url"] = ""; store.save(s)   # landlord pulls photos
     H.tick(store, cfg, at(8), env={})   # ready -> verified (re-check fails)
     H.tick(store, cfg, at(9), env={})   # verified -> needs_person
     H.ingest(store, {"type": "person_action", "claim": "90003", "home": hk, "action": "drop"}, at(10))
@@ -23,7 +23,7 @@ def test_claim_goes_back_when_its_only_ready_home_drops(seeded, fx, cfg):
     for k in hks[1:]:
         H.ingest(store, {"type": "human_pick", "claim": "90003", "home": k, "decision": "decline"}, at(12))
     H.tick(store, cfg, at(13), env={})
-    c = store.load()["claims"]["90003"]
+    c = store.load()["claims"]["nearsite:90003"]
     assert c["stage"] == "sourcing", c["history"]
     src = [w for w in store.load()["work"].values() if w["kind"] == "source_homes"]
     assert src and src[-1]["status"] == "queued"   # goes looking for more homes
@@ -55,7 +55,7 @@ def test_concurrent_ingests_lose_nothing(seeded, cfg):
         t.start()
     for t in ts + [tk]:
         t.join()
-    assert store.load()["claims"]["90003"]["homes"][hks[0]]["facts"]["call_attempts"] == 60
+    assert store.load()["claims"]["nearsite:90003"]["homes"][hks[0]]["facts"]["call_attempts"] == 60
 
 
 def test_ingest_for_unknown_home_is_a_clear_error(seeded):

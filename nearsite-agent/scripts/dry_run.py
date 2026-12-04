@@ -59,8 +59,9 @@ def comms_preview(claim: dict, cfg: dict, now: datetime) -> dict:
         say({"type": "person_action", "home": picked[1]["home_key"], "action": "site_message_sent", "by": "Example Searcher"}, 5)
         harness.tick(st, walk, t(6), env={})
         rows = st.comms(cid)
-        status = {k: h["status"] for k, h in st.load()["claims"][cid]["homes"].items()}
-        return {"claim": cid, "rows": rows, "assignment": st.assignments().get(f"nearsite:{cid}"), "home_status": status,
+        key = harness.claim_key(rec)                                                    # the claim's one id, '<source>:<ref>'
+        status = {k: h["status"] for k, h in st.load()["claims"][key]["homes"].items()}
+        return {"claim": cid, "rows": rows, "assignment": st.assignments().get(key), "home_status": status,
                 "said_sent_by_agent": [r["summary"] for r in rows if r["actor"] == "agent" and r["direction"] == "out"]}
 
 

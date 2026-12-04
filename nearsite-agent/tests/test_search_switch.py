@@ -75,7 +75,7 @@ def work(store, kind):
 
 
 def claim(store, cid="90003"):
-    return store.load()["claims"][cid]
+    return store.load()["claims"][H.claim_key(cid)]   # every store keeps a claim under its one id
 
 
 # ================================================================ the rule itself
@@ -140,7 +140,7 @@ def test_off_blocks_sourcing(store, claims, switch_cfg):
     assert not [x for x in store.load()["work"].values() if x["status"] in ("queued", "in_progress")]
     assert [e["kind"] for e in store.events() if e["kind"].startswith("work_")] == ["work_waiting_for_switch"]   # said once
     assert H.explain(store, "90003")["hold"] == "waiting_for_switch"
-    assert H.summary(store.load())["claims"]["90003"]["hold"] == "waiting_for_switch"
+    assert H.summary(store.load())["claims"]["nearsite:90003"]["hold"] == "waiting_for_switch"
 
 
 def test_off_blocks_everything_even_with_every_live_switch_on(store, claims, live_cfg):
@@ -152,8 +152,8 @@ def test_off_blocks_everything_even_with_every_live_switch_on(store, claims, liv
     H.tick(store, cfg, at(3), env=ON)
     st = store.load()
     assert st["work"] and all(w["status"] == "held_switch_off" and w["held_by"] == "search_switch" for w in st["work"].values())
-    assert "waiting for someone to turn on Search furnished homes" in st["claims"]["90003"]["homes"][hs[0]["home_key"]]["waiting_on"]
-    assert st["claims"]["90003"]["hold"] == "waiting_for_switch"
+    assert "waiting for someone to turn on Search furnished homes" in st["claims"]["nearsite:90003"]["homes"][hs[0]["home_key"]]["waiting_on"]
+    assert st["claims"]["nearsite:90003"]["hold"] == "waiting_for_switch"
 
 
 def test_turning_it_on_starts_the_search_and_says_who(store, claims, switch_cfg):

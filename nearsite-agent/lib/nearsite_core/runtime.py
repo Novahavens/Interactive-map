@@ -20,6 +20,8 @@
   replay writes nothing twice. Rows the database can't take yet (the tables aren't there) wait with the claim.
 - An event the harness refuses (an unknown home, a site message for a home that is not at that step) never
   reaches the claim's thread: `send` raises first and nothing is changed.
+- After each start and resume the claim's short picture for the map (harness.projection, the same one the file
+  and Supabase stores write) is handed to `project`, which writes it to agent_state under the claim's one id.
 
 Each claim's thread is resumed by one caller at a time (`ClaimLocks`; a Postgres advisory lock in
 production), so concurrent webhooks can't fork a claim's history.
@@ -360,15 +362,7 @@ def build(checkpointer, outbox: Outbox, dispatcher: AgentQueue | None = None, cf
 
 
 # ================================================================ driving it
-def claim_key(claim_record_or_id) -> str:
-    """One id for a claim everywhere: '<source>:<ref>'. A bare id is a Nearsite request."""
-    if isinstance(claim_record_or_id, dict):
-        r = claim_record_or_id
-        if r.get("claim_source") and r.get("claim_ref"):
-            return f"{r['claim_source']}:{r['claim_ref']}"
-        return f"nearsite:{r.get('nearsite_claim_id') or r.get('claim_ref')}"
-    k = str(claim_record_or_id)
-    return k if ":" in k else f"nearsite:{k}"
+claim_key = H.claim_key   # one id for a claim everywhere: '<source>:<ref>'. The file and Supabase stores use the same one.
 
 
 def applied(claim_id: str, c: dict, event: dict, cfg: dict, env) -> dict:
@@ -384,28 +378,16 @@ def applied(claim_id: str, c: dict, event: dict, cfg: dict, env) -> dict:
     return st
 
 
-DRAFT_STATUSES = ("accepted", "messaged")
-
-
 def projection(v: dict, cfg: dict | None = None) -> dict:
-    """What the map shows for a claim: stage, what it waits on, and each home's graph status.
+    """What the map shows for a claim: its stage, what it waits on, where each approver stands, and each home
+    (the step it is shown at, where it came from, the few facts the cockpit reads).
 
-    With cfg, a home a person accepted also carries the landlord message the agent drafted, so the map's
-    Message landlord button can pre-fill it through the extension (a person still presses Send)."""
-    c = v["c"]
+    With cfg, a home that is waiting for its first message, or has just had it, also carries the landlord
+    message the agent drafted, so the map can pre-fill it through the extension (a person still presses Send).
 
-    def draft(h):
-        if cfg is None or h["status"] not in DRAFT_STATUSES:
-            return None
-        return messages.in_app_draft(c["claim"], {**h["home"], **h["facts"]}, cfg)
-
-    return {"stage": c["stage"], "label": G.CLAIM_NODES[c["stage"]].label, "waiting_on": c.get("waiting_on"),
-            "hold": c.get("hold"),
-            "homes": {k: {"status": h["status"], "label": G.HOME_NODES[h["status"]].label, "waiting_on": h.get("waiting_on"),
-                          "draft": draft(h)}
-                      for k, h in c["homes"].items()},
-            "held": sorted(w["id"] for w in v.get("work", {}).values() if w["status"] in ("held_switch_off", "blocked_by_checker")),
-            "graph_version": G.GRAPH_VERSION}
+    Built by harness.projection, the one definition every store writes to agent_state. The landlord's number is
+    never in it, only its last four digits."""
+    return H.projection(v["c"], v.get("work"), cfg)
 
 
 class Runtime:
@@ -506,8 +488,9 @@ def consume_inbox(rt: Runtime, rows, mark: Callable[[int, str | None], None], no
     """Applies each unprocessed agent_inbox row once, oldest first, to its claim's thread. `mark(id, error)`
     records it as done: a row that is refused gets the reason as its error and changes nothing.
 
-    The same contract as router.consume_inbox, read with harness.inbox_event, so it also takes the person
-    action `site_message_sent` (a person sent a listing-site message with the map's Send all)."""
+    router.consume_inbox is this function. Rows are read with harness.inbox_event, as every store reads them,
+    so it takes the person action `site_message_sent` (a person sent a listing-site message with the map's
+    Send all). `now` is the time the rows are handled (the wall clock unless a caller or test fixes it)."""
     done, failed = 0, 0
     for row in sorted(rows, key=lambda r: r["id"]):
         try:

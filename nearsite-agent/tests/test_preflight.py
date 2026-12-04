@@ -25,6 +25,7 @@ _spec.loader.exec_module(PF)
 
 COMMITTED = json.loads((ROOT / "config" / "agent-config.json").read_text())
 ALL = ["config", "overlay", "live_off", "pricing", "approvers", "outreach_number", "proposal_contact", "browser_profile", "migrations"]
+NOTE = [{"id": "overlay_writable", "note": "the private settings file can be changed by the agent's own user; make it read-only for that user"}]
 
 
 def complete() -> dict:
@@ -118,7 +119,8 @@ def test_the_committed_placeholders_are_never_printed(tmp_path):
 # ================================================================ go on a complete private file
 def test_go_on_a_complete_private_file(tmp_path):
     result = run(tmp_path, complete())
-    assert result == {"go": True, "checks": [{"id": c["id"], "label": c["label"], "go": True, "missing": []} for c in result["checks"]]}
+    assert result == {"go": True, "checks": [{"id": c["id"], "label": c["label"], "go": True, "missing": []} for c in result["checks"]],
+                      "notes": NOTE}          # a file in a temp folder can be changed by whoever runs the test: a note, and still go
     assert [c["id"] for c in result["checks"]] == ALL
 
 
@@ -191,6 +193,127 @@ def test_one_gap_is_a_no_go_that_names_only_the_setting(gap, tmp_path):
         assert f"needs: {m}" in out.stdout
     for v in leaves(overlay):
         assert v not in shown, "a value from the private settings file was printed"
+
+
+# ================================================================ a stand-in word is not a value
+WORDS = ["null", "NULL", "None", "none", "nil", "TBD", "tbd", "Tbd ", "TODO", "todo", "n/a", "N/A", "changeme", "ChangeMe", "change-me", "placeholder",
+         "PLACEHOLDER", "example", "Example", "xxx", "XXXX", "", "   ", "<TBD>", "[todo]", "'null'", "-", "?", None]
+SETTINGS = {
+    # every setting the preflight reads a value from -> the check that says so, and what it names
+    "approvals.people.william.slack_user": ("approvers", ["approvals.people.william.slack_user"]),
+    "approvals.people.william.name": ("approvers", ["approvals.people.william.name"]),
+    "outreach.from_number": ("outreach_number", ["outreach.from_number"]),
+    "nearsite.proposal_contact.name": ("proposal_contact", ["nearsite.proposal_contact.name"]),
+    "nearsite.proposal_contact.phone": ("proposal_contact", ["nearsite.proposal_contact.phone"]),
+    "nearsite.browser_profile_id": ("browser_profile", ["nearsite.browser_profile_id"]),
+    "pricing.admin_fee": ("pricing", ["pricing.admin_fee (not a real value)"]),
+    "pricing.utility_caps.2": ("pricing", ["pricing.utility_caps.2 (not a real value)"]),
+}
+
+
+@pytest.mark.parametrize("setting", sorted(SETTINGS))
+def test_a_stand_in_word_is_not_a_value_in_any_setting(setting, tmp_path):
+    check, missing = SETTINGS[setting]
+    for word in WORDS:
+        result = run(tmp_path, change(complete(), setting, word))
+        assert result["go"] is False and failing(result) == {check: missing}, f"{word!r} was taken as a value"
+    out = cli("--overlay", str(write(tmp_path, change(complete(), setting, "TBD"))))
+    assert out.returncode == 1 and "Result: NO-GO. 1 of 9 checks need work." in out.stdout and f"needs: {missing[0]}" in out.stdout
+
+
+def test_the_two_values_that_slipped_through_are_a_no_go_now(tmp_path):
+    overlay = change(change(complete(), "approvals.people.william.slack_user", "null"), "nearsite.browser_profile_id", "TBD")
+    assert failing(run(tmp_path, overlay)) == {"approvers": ["approvals.people.william.slack_user"], "browser_profile": ["nearsite.browser_profile_id"]}
+
+
+def test_an_approver_who_is_a_stand_in_word_is_not_an_approver(tmp_path):
+    for word in ("TBD", "null", "todo", " ", None):
+        result = run(tmp_path, change(complete(), "approvals.nearsite_required", [word]))
+        assert failing(result) == {"approvers": ["approvals.nearsite_required (approver 1 is not set)"]}, word
+    result = run(tmp_path, change(complete(), "approvals.nearsite_required", ["william", "N/A"]))
+    assert failing(result) == {"approvers": ["approvals.nearsite_required (approver 2 is not set)"]}
+
+
+def test_a_real_value_that_only_has_such_a_word_in_it_is_still_a_value(tmp_path):
+    overlay = complete()
+    for setting, value in (("approvals.people.william.name", "Todor Nonesuch"), ("approvals.people.william.slack_user", "UTBD77NULL9"),
+                           ("nearsite.proposal_contact.name", "Nil Xxxavier"), ("pricing.admin_fee", 0), ("pricing.utility_caps.2", 0)):
+        overlay = change(overlay, setting, value)
+    assert run(tmp_path, overlay)["go"] is True
+
+
+def test_a_pricing_setting_the_committed_file_does_not_list_is_not_named(tmp_path):
+    result = run(tmp_path, change(change(complete(), "pricing.zedsecretfee", "TBD"), "pricing.zedsecretcaps", {"zedinner": None}))
+    assert failing(result) == {"pricing": ["pricing.<a setting this check does not know> (not a real value)",
+                                           "pricing.<a setting this check does not know>.<a setting this check does not know> (not a real value)"]}
+    assert "zedsecret" not in PF.table(result) + json.dumps(result) and "zedinner" not in PF.table(result) + json.dumps(result)
+
+
+# ================================================================ a note is not a no-go
+def test_a_private_file_the_checking_user_can_change_is_a_note_and_still_go(tmp_path, monkeypatch, capsys):
+    path = write(tmp_path, complete())
+    monkeypatch.setattr(PF, "_can_change", lambda p: True)
+    result = PF.run(overlay=path, env={})
+    assert result["go"] is True and all(c["go"] for c in result["checks"]) and result["notes"] == NOTE
+    table = PF.table(result)
+    assert f"  note   {NOTE[0]['note']}" in table.splitlines() and table.endswith("Result: GO. Every check passed.") and "NO-GO" not in table
+    assert PF.main(["--overlay", str(path)]) == 0 and PF.main(["--json", "--overlay", str(path)]) == 0   # the exit code does not know about notes
+    capsys.readouterr()
+    monkeypatch.setattr(PF, "_can_change", lambda p: False)
+    result = PF.run(overlay=path, env={})
+    assert result["go"] is True and result["notes"] == [] and "note" not in PF.table(result)
+
+
+def test_a_note_changes_nothing_about_a_no_go_either(tmp_path):
+    path = write(tmp_path, change(complete(), "live.master", True))
+    result = PF.run(overlay=path, env={})
+    assert result["go"] is False and failing(result) == {"live_off": ["live.master is on"]} and result["notes"] == NOTE
+    out, as_json = cli("--overlay", str(path)), cli("--json", "--overlay", str(path))
+    assert out.returncode == as_json.returncode == 1 and "Result: NO-GO. 1 of 9 checks need work." in out.stdout   # the note is not counted
+    assert json.loads(as_json.stdout)["notes"] == NOTE and out.stdout.count("  note   ") == 1
+    good = cli("--json", "--overlay", str(write(tmp_path, complete())))
+    assert good.returncode == 0 and json.loads(good.stdout)["go"] is True and json.loads(good.stdout)["notes"] == NOTE
+
+
+@pytest.mark.parametrize("file_ok, folder_ok, noted", [(True, True, True), (True, False, True), (False, True, True), (False, False, False)])
+def test_the_note_looks_at_the_file_and_at_its_folder(file_ok, folder_ok, noted, tmp_path, monkeypatch):
+    """A folder that can be written lets the file be swapped for another, so it counts as much as the file."""
+    path = write(tmp_path, complete())
+    real, asked = os.access, []
+
+    def access(p, mode, **kw):
+        if mode == os.W_OK and str(p) in (str(path), str(tmp_path)):
+            asked.append(str(p))
+            return file_ok if str(p) == str(path) else folder_ok
+        return real(p, mode, **kw)
+
+    monkeypatch.setattr(PF.os, "access", access)
+    result = PF.run(overlay=path, env={})
+    assert result["go"] is True and result["notes"] == (NOTE if noted else []) and str(path) in asked
+
+
+def test_no_private_file_at_all_has_no_note(tmp_path):
+    assert PF.run(env={"NEARSITE_AGENT_CONFIG_LOCAL": str(tmp_path / "not-there.json")})["notes"] == []
+    assert PF.run(overlay=tmp_path, env={})["notes"] == []                        # a folder is not a private settings file
+    out = cli(overlay_env=tmp_path / "not-there.json")
+    assert out.returncode == 1 and "note" not in out.stdout
+    assert run(tmp_path, "{ not json")["notes"] == NOTE                           # a file that is there, even one that can't be read, can be changed
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere, so nothing here can be made read-only for it")
+def test_a_private_file_made_read_only_for_the_checking_user_has_no_note(tmp_path):
+    folder = tmp_path / "private"
+    folder.mkdir()
+    path = write(folder, complete())
+    assert PF.run(overlay=path, env={})["notes"] == NOTE
+    path.chmod(0o444)
+    assert PF.run(overlay=path, env={})["notes"] == NOTE                          # the folder can still be written: the file could be swapped
+    folder.chmod(0o555)
+    try:
+        result = PF.run(overlay=path, env={})
+        assert result["notes"] == [] and result["go"] is True
+    finally:
+        folder.chmod(0o755)
 
 
 def test_a_switch_missing_from_the_list_is_a_no_go(tmp_path):
@@ -282,9 +405,11 @@ def test_the_table_and_the_json_say_the_same(tmp_path):
         table, as_json = cli("--overlay", str(path)), cli("--json", "--overlay", str(path))
         result = json.loads(as_json.stdout)
         assert table.returncode == as_json.returncode == (0 if result["go"] else 1)
-        assert set(result) == {"go", "checks"} and all(set(c) == {"id", "label", "go", "missing"} for c in result["checks"])
+        assert set(result) == {"go", "checks", "notes"} and all(set(c) == {"id", "label", "go", "missing"} for c in result["checks"])
+        assert result["go"] == all(c["go"] for c in result["checks"]) and all(set(n) == {"id", "note"} for n in result["notes"])
         assert table.stdout.rstrip("\n") == PF.table(result)                       # the table is the JSON, laid out
         lines = table.stdout.splitlines()
+        assert [line for line in lines if line.startswith("  note   ")] == [f"  note   {n['note']}" for n in result["notes"]]
         for c in result["checks"]:
             assert f"  {'go   ' if c['go'] else 'NO-GO'}  {c['label']}" in lines
             assert all(f"           needs: {m}" in lines for m in c["missing"]) and c["go"] == (not c["missing"])
