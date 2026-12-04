@@ -49,9 +49,9 @@ Written so an agent can follow it. Each step has an id, what it needs, what to d
 
 ### S0. Preflight
 
-- Do: `python3 nearsite-agent/scripts/preflight.py` with `NEARSITE_AGENT_CONFIG_LOCAL` pointing at the private overlay. Then `bash nearsite-agent/scripts/verify_all.sh`. Then read `/api/health` on production.
-- Check: preflight says go for the step you are about to run. Every check passes. Production health is `ok` and every feature is false.
-- Stop if: preflight says no-go for the next step. Fix what it names first.
+- Do: `python3 nearsite-agent/scripts/preflight.py` (add `--json` for a machine). It reads the private overlay from `NEARSITE_AGENT_CONFIG_LOCAL`, which a person sets in the environment the agent is started in; the agent may not point its tools at another settings file, and the live gate blocks a command that tries. Then `bash nearsite-agent/scripts/verify_all.sh`. Then read `/api/health` on production.
+- Check: preflight prints go on every line, or names what is missing (names only, never a value). Every check in `verify_all.sh` passes. Production health is `ok` and every feature is false.
+- Stop if: preflight says no-go on something the next step needs. Fix what it names first. On the committed settings alone it is no-go by design: the real values are not in the repo.
 
 ### S1. Add the database tables
 
@@ -98,8 +98,8 @@ Written so an agent can follow it. Each step has an id, what it needs, what to d
 ### S6. Send all for listing-site messages
 
 - Needs: S2, P6.
-- Do: set the extension's id in the map's settings (`NEXT_PUBLIC_NH_EXTENSION_ID`) and redeploy. Each searcher checks once, signed in, that the message box and the Send button are found on Furnished Finder and Zillow; adjust the selectors in the extension if not. Leave the extension's send setting off for the first batches (it fills, the person presses Send). Turn it on per searcher once the fill has been right for several batches.
-- Check: Send all opens each listing with the draft filled. With the setting on, each message goes once and the home moves to "messaged" with a line in the comms log.
+- Do: set the extension's id in the map's settings (`NEXT_PUBLIC_NH_EXTENSION_ID`) and redeploy. Each searcher checks once, signed in, that the message box and the Send button are found on Furnished Finder and Zillow; adjust the selectors in the extension if not. Leave the extension's send setting off for the first batches (its options page; off is the default): it fills, the person presses Send on the listing and then **I sent it** on that home in the cockpit. Turn the setting on per searcher once the fill has been right for several batches.
+- Check: Send all opens each listing with the draft filled. After **I sent it**, or with the setting on after the extension's own Send, the home moves to "messaged" with a line in the comms log, once. A second tap never sends the same message to the same home again.
 - Undo: extension send setting off, or remove the extension id and redeploy.
 
 ### S7. The Slack approval card
@@ -113,11 +113,13 @@ Written so an agent can follow it. Each step has an id, what it needs, what to d
 
 - Needs: S7, P2, P8.
 - Do, in this order:
-  1. Issue and run one `look` run (`ns.py browser-spec --phase look`) on the Nearsite portal. It reads the forms and saves nothing. Compare what it returns with `nearsite-agent/skills/nearsite-submit/references/forms.md` and correct the file.
+  1. Issue and run one `look` run (`ns.py browser-spec --phase look`) on the Nearsite portal. It reads the forms and saves nothing. Compare what it returns with `nearsite-agent/skills/nearsite-submit/references/forms.md`. A person confirms the field list or corrects the file. No run that types goes ahead before that.
   2. Set `live.nearsite_writes` true.
-  3. For one approved test claim: add the homes first, then the proposal with those homes attached. Each run needs its one-time ticket, which exists only after the checker passes and William approves.
-  4. For company claims, set `live.email_send` true and send one on the company's template.
-- Check: the homes are in our Nearsite inventory. The proposal on Nearsite matches what William approved, to the dollar (`ns.py browser-verify`). The ticket is spent. The comms log shows the submit. A second attempt without a new approval is blocked.
+  3. For one approved test claim, plan the runs (`ns.py browser-plan`): one `add_property` per home not yet in our Nearsite inventory, then one `proposal` per home. Homes always go first.
+  4. For each run in order: its one-time ticket (`ns.py issue-ticket`) and its signed run spec (`ns.py browser-spec --phase add_property` or `proposal`, with the approval batch id). Both exist only after the checker passes and William has approved. Run it, then check what came back with `ns.py browser-verify` before the next run. Photos are added by a person; a run uploads no files.
+  5. For company claims, set `live.email_send` true and send one on the company's template.
+- Check: the homes are in our Nearsite inventory. The proposal on Nearsite matches what William approved, to the dollar (`ns.py browser-verify` passes). The ticket and the run's record are spent. The comms log shows the submit. The same run sent again is blocked, and so is any instruction that was not signed by `browser-spec`.
+- If a run stops or does not match: do not run it again. A person looks at Nearsite first. The submit skill says what to do in each case.
 - Undo: `live.nearsite_writes` and `live.email_send` false. A proposal already submitted is withdrawn by a person on Nearsite.
 
 ## After go-live
