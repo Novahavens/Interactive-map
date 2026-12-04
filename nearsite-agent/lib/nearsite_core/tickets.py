@@ -1,21 +1,43 @@
-"""Gate tickets: the only way a final submit gets past the live gate hook.
+"""Gate tickets and run records: the only way a final submit gets past the live gate hook.
 
 A ticket is written after the checker passes AND (for Nearsite) every approver
 in config approvals.nearsite_required has approved. The hook consumes one
-ticket per final submit click or email send.
+ticket per final submit click, automated-browser write run, or email send.
 No ticket, expired ticket, or a ticket for another action means the hook
 blocks the tool call.
+
+A run record says "this exact automated-browser instruction was issued by our
+own code" (lib/nearsite_core/browser_submit.py, through `ns.py browser-spec`).
+It holds the digest of the instruction, never the instruction itself. The hook
+lets an automated-browser run reach Nearsite only when the digest of the call
+has a record here. A record for a run that saves or submits is single use.
+
+Both are signed the same way and live in the agent's state folder, which the
+hook protects from the agent. The signature catches a file changed by hand; it
+is a guardrail, not a secret: the folder protection is what keeps the agent out.
+
+Both also say how they were made: whether approvals were read from the approvals
+table ("live") and under which config ("config", see config.fingerprint). One made
+from an approvals file while the switches were off, or under another config, never
+opens the gate; it has to be issued again.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
 STATE_DIR = Path(os.environ.get("NEARSITE_AGENT_STATE") or Path.home() / ".nearsite-agent" / "tickets")
 ACTIONS = ("nearsite_submit", "nearsite_add_property", "email_send")
+
+# Automated-browser run records: <state folder>/run-specs/<digest>.json
+RUN_DIR_NAME = "run-specs"
+# phase -> the ticket action a run of that phase spends (None: the run only reads)
+RUN_PHASES = {"look": None, "add_property": "nearsite_add_property", "proposal": "nearsite_submit"}
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 def _sig(d: dict) -> str:
@@ -23,8 +45,41 @@ def _sig(d: dict) -> str:
     return hashlib.sha256(json.dumps(core, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def _marker(p: Path) -> Path:
+    """Sits next to a used ticket or record. Creating it is the one step that cannot happen twice."""
+    return p.with_name(p.name + ".used")
+
+
+def _spend(p: Path) -> bool:
+    """Mark a ticket or record used. True for the one caller that spent it, False for anyone after.
+
+    Two hook processes can look at the same file at the same moment; only one may win, so the
+    marker is created with O_EXCL (the file system refuses the second one).
+    """
+    try:
+        fd = os.open(str(_marker(p)), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w") as f:
+        f.write(str(time.time()))
+    d = json.loads(p.read_text())
+    d["used"] = True
+    d["used_at"] = time.time()
+    d["sig"] = _sig(d)  # re-signed, so setting "used" back by hand breaks the signature
+    p.write_text(json.dumps(d, indent=1))
+    return True
+
+
 def issue(action: str, claim_id: str, home_ids: list[str], checker_passed: bool, approvals: dict,
-          ttl_minutes: int, state_dir: Path | None = None) -> Path:
+          ttl_minutes: int, state_dir: Path | None = None, live: bool | None = None,
+          config_mark: str | None = None) -> Path:
+    """Write one ticket. `ns.py issue-ticket` also marks it:
+
+    live         whether the approvals were read from the approvals table (true) or from a file while
+                 the switches were off (false). A ticket marked false opens nothing, ever.
+    config_mark  config.fingerprint() of the config the checker ran under. The gate takes a marked
+                 ticket only when the mark equals its own config's.
+    """
     if action not in ACTIONS:
         raise ValueError(f"unknown action {action}")
     if not checker_passed:
@@ -38,15 +93,30 @@ def issue(action: str, claim_id: str, home_ids: list[str], checker_passed: bool,
         "expires_at": time.time() + ttl_minutes * 60,
         "used": False,
     }
+    if live is not None:
+        d["live"] = bool(live)
+    if config_mark is not None:
+        d["config"] = str(config_mark)
     d["sig"] = _sig(d)
     sd = state_dir or STATE_DIR
     sd.mkdir(parents=True, exist_ok=True)
-    p = sd / f"{action}-{claim_id}-{int(d['issued_at'])}.json"
+    stem = f"{action}-{re.sub(r'[^A-Za-z0-9_.-]', '_', str(claim_id))}-{int(d['issued_at'])}"
+    p, n = sd / f"{stem}.json", 1
+    while p.exists():  # two tickets for one claim in the same second each keep their own file
+        n += 1
+        p = sd / f"{stem}-{n}.json"
     p.write_text(json.dumps(d, indent=1))
     return p
 
 
-def find_valid(action: str, state_dir: Path | None = None) -> Path | None:
+def find_valid(action: str, state_dir: Path | None = None, claim_id: str | None = None,
+               home_id: str | None = None, config_mark: str | None = None) -> Path | None:
+    """The oldest unused, unexpired, untouched ticket for this action.
+
+    With claim_id and home_id, only a ticket issued for that claim and that home counts.
+    A ticket marked as issued while the switches were off never counts. With config_mark, a ticket
+    that carries the mark of another config does not count.
+    """
     sd = state_dir or STATE_DIR
     if not sd.exists():
         return None
@@ -56,14 +126,116 @@ def find_valid(action: str, state_dir: Path | None = None) -> Path | None:
             d = json.loads(p.read_text())
         except Exception:
             continue
-        if d.get("used") or d.get("expires_at", 0) < now or d.get("sig") != _sig(d):
+        if not isinstance(d, dict) or d.get("action") != action:
+            continue
+        if d.get("used") or _marker(p).exists() or d.get("expires_at", 0) < now or d.get("sig") != _sig(d):
+            continue
+        if "live" in d and d["live"] is not True:
+            continue
+        if config_mark is not None and "config" in d and d["config"] != config_mark:
+            continue
+        if claim_id is not None and str(d.get("claim_id")) != str(claim_id):
+            continue
+        if home_id is not None and str(home_id) not in [str(h) for h in d.get("home_ids") or []]:
             continue
         return p
     return None
 
 
-def consume(p: Path) -> None:
-    d = json.loads(p.read_text())
-    d["used"] = True
-    d["used_at"] = time.time()
+def consume(p: Path) -> bool:
+    """Spend a ticket. True when this call spent it; False when it was already spent."""
+    return _spend(p)
+
+
+# ---------------------------------------------------------------- run records
+def run_dir(state_dir: Path | None = None) -> Path:
+    return (state_dir or STATE_DIR) / RUN_DIR_NAME
+
+
+def run_path(digest: str, state_dir: Path | None = None) -> Path:
+    if not _DIGEST.fullmatch(str(digest or "")):
+        raise ValueError("a run digest is 64 hex characters")
+    return run_dir(state_dir) / f"{digest}.json"
+
+
+def find_run(digest: str, state_dir: Path | None = None) -> tuple[str, dict | None]:
+    """Look up the record for a digest. Returns (status, record).
+
+    status: "none"    no record: this instruction was never issued
+            "bad"     the file is damaged or was changed by hand
+            "used"    a save or submit run that was already let through once
+            "expired" too old
+            "ok"      signed, in date and (for a write phase) unused
+    """
+    try:
+        p = run_path(digest, state_dir)
+    except ValueError:
+        return "none", None
+    if not p.exists():
+        return "none", None
+    try:
+        d = json.loads(p.read_text())
+    except Exception:
+        return "bad", None
+    if not isinstance(d, dict) or d.get("sig") != _sig(d):
+        return "bad", None
+    if d.get("kind") != "run_spec" or d.get("digest") != digest or d.get("phase") not in RUN_PHASES:
+        return "bad", None
+    if d.get("action") != RUN_PHASES[d["phase"]]:
+        return "bad", None
+    if d.get("used") or _marker(p).exists():
+        return "used", d
+    if not isinstance(d.get("expires_at"), (int, float)) or d["expires_at"] < time.time():
+        return "expired", d
+    return "ok", d
+
+
+def issue_run(digest: str, phase: str, claim_id: str | None, home_id: str | None, checker_passed: bool,
+              live: bool, ttl_minutes: int, state_dir: Path | None = None, config_mark: str | None = None) -> Path:
+    """Write the signed record for one issued run spec.
+
+    A run that saves or submits needs the checker to have passed, and can be issued only once:
+    after the gate has let it through, the same instruction is refused until a person has looked
+    at Nearsite and removed the used record by hand. That is what stops a retry from submitting twice.
+    `live` records whether the checker read approvals from the approvals table (true) or from a
+    file (false, switches off); the gate lets a write run through only on a record issued live.
+    `config_mark` is config.fingerprint() of the config the spec was built and checked under; the
+    gate lets a run through only when it equals the mark of the gate's own config.
+    """
+    if phase not in RUN_PHASES:
+        raise ValueError(f"unknown phase {phase}")
+    p = run_path(digest, state_dir)
+    writes = RUN_PHASES[phase] is not None
+    if writes:
+        if not checker_passed:
+            raise PermissionError("checker did not pass; no run spec")
+        if not claim_id or not home_id:
+            raise ValueError("a run that saves or submits needs its claim and its home")
+        if _marker(p).exists() or find_run(digest, state_dir)[0] == "used":
+            raise PermissionError("this exact run was already let through once; a person must check Nearsite before it can run again")
+    now = time.time()
+    d = {
+        "kind": "run_spec",
+        "digest": digest,
+        "phase": phase,
+        "action": RUN_PHASES[phase],
+        "claim_id": None if claim_id is None else str(claim_id),
+        "home_id": None if home_id is None else str(home_id),
+        "live": bool(live),
+        "config": None if config_mark is None else str(config_mark),
+        "issued_at": now,
+        "expires_at": now + ttl_minutes * 60,
+        "used": False,
+    }
+    d["sig"] = _sig(d)
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(d, indent=1))
+    return p
+
+
+def consume_run(digest: str, state_dir: Path | None = None) -> bool:
+    """Spend the record of a save or submit run. True only for the one call that spent it."""
+    status, _ = find_run(digest, state_dir)
+    if status != "ok":
+        return False
+    return _spend(run_path(digest, state_dir))

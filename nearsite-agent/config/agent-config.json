@@ -109,7 +109,9 @@
       "_note": "Placeholder. The real proposal contact lives in the private overlay."
     },
     "background_check": true,
-    "description_max_chars": 2000
+    "description_max_chars": 2000,
+    "browser_profile_id": "profile_placeholder",
+    "browser_max_concurrent": 2
   },
   "monday": {
     "all_claims_board": 18441658213,
