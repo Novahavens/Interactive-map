@@ -14,13 +14,14 @@ const limiter = new RateLimiter(60, 60_000);
 /**
  * POST /api/claim/:claimId/agent/event   { type, homeKey?, decision? | action?, resumeTo?, by? }
  * Records what a person decided (tick or X a home, press Submit, drop or send back a home) in agent_inbox.
- * The agent picks it up and moves the claim on its graph; nothing is sent from here. Off with `agentGraph`.
+ * The agent picks it up and moves the claim on its graph; nothing is sent from here. Answers when `agentGraph` or
+ * `cockpit` is on: the cockpit's Send all records a sent site message through here, so `cockpit` alone must be enough.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ claimId: string }> }) {
   const { claimId } = await ctx.params;
   if (!ID_RE.test(claimId)) return fail(400, "bad_request", "Invalid claim id");
   const secret = editSecret();
-  if (!featureOn("agentGraph") || !secret) return fail(404, "off", "The claims agent is switched off");
+  if (!(featureOn("agentGraph") || featureOn("cockpit")) || !secret) return fail(404, "off", "The claims agent is switched off");
   if (!limiter.allow(clientIp(req.headers))) return fail(429, "rate_limited", "Too many changes, try again in a minute");
 
   let body: unknown;

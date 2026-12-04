@@ -70,9 +70,9 @@ Written so an agent can follow it. Each step has an id, what it needs, what to d
 ### S2. Turn on the cockpit in the map
 
 - Needs: S1.
-- Do: on a Preview deployment first, set `MAP_FEATURES` to include `cockpit` (it must be named; `all` leaves it off) together with the features the team already agreed to use. Open the Preview, open a claim, check the search switch and the panel. Then set the same on Production and redeploy.
-- Check: `/api/health` shows `cockpit: true`. A claim shows the switch, off. Turning it on asks once, then shows who turned it on. The claims drawer marks claims whose search is off.
-- Undo: remove `cockpit` from `MAP_FEATURES` and redeploy.
+- Do: on a Preview deployment first, set `MAP_FEATURES` to name both `agentGraph` and `cockpit` (`cockpit` must be named; `all` leaves it off), together with the features the team already agreed to use. `agentGraph` is the agent's step on each home, where a person ticks or drops a home; the route that records a person's action answers when either of the two is on. Open the Preview, open a claim, check the search switch and the panel. Then set the same on Production and redeploy.
+- Check: `/api/health` shows `agentGraph: true` and `cockpit: true`. A claim shows the switch, off. Turning it on asks once, then shows who turned it on. The claims drawer marks claims whose search is off. A home in the panel shows the agent's step.
+- Undo: remove `cockpit` and `agentGraph` from `MAP_FEATURES` and redeploy.
 
 ### S3. Start the agent, reading only
 
@@ -105,8 +105,8 @@ Written so an agent can follow it. Each step has an id, what it needs, what to d
 ### S7. The Slack approval card
 
 - Needs: S3, P4.
-- Do: deploy `nearsite-agent/handlers/slack-approvals` as an edge function. Set its settings: the Slack signing secret, the approver list, the required approvers, and `APPROVALS_HANDLER_LIVE=1`. Point the Slack app's button address at it. Set `live.slack_posts` true in the overlay.
-- Check: the card for the test claim appears in the approvals channel. William's press is recorded once in `agent_approvals`. A press from anyone else is refused. The cockpit shows the approval.
+- Do: deploy `nearsite-agent/handlers/slack-approvals` as an edge function **with the platform's own sign-in check (JWT verification) turned off**. Slack sends no Supabase sign-in with a button press, so with the default left on every press is turned away with a 401 before the handler runs. The handler does its own check: it verifies Slack's signature on every request. Set its settings: the Slack signing secret, the approver list, the required approvers, and `APPROVALS_HANDLER_LIVE=1`. Point the Slack app's button address at it. Set `live.slack_posts` true in the overlay.
+- Check: a request with no Slack signature gets the handler's own "bad signature" answer (401 from the handler, not from the platform). The card for the test claim appears in the approvals channel. William's press is recorded once in `agent_approvals`. A press from anyone else is refused. The cockpit shows the approval.
 - Undo: `APPROVALS_HANDLER_LIVE` to anything but `1`; `live.slack_posts` false.
 
 ### S8. Submitting
