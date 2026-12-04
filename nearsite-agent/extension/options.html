@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Nova Havens Messenger Bridge</title>
+  <style>
+    body { font: 14px/1.45 system-ui, sans-serif; margin: 16px; max-width: 460px; color: #111; background: #fff; }
+    h1 { font-size: 15px; margin: 0 0 12px; }
+    label { display: flex; gap: 8px; align-items: flex-start; font-weight: 600; }
+    p { margin: 10px 0 0; }
+    .muted { color: #555; }
+    @media (prefers-color-scheme: dark) { body { color: #eee; background: #1f1f1f; } .muted { color: #aaa; } }
+  </style>
+</head>
+<body>
+  <h1>Send all</h1>
+  <label for="send-on">
+    <input type="checkbox" id="send-on" disabled>
+    <span>Press Send for me when I use Send all on the map</span>
+  </label>
+  <p id="state" role="status"></p>
+  <p class="muted">Messages go from your own signed-in account on the listing site. A listing whose message was not sent stays open in its tab for you to finish.</p>
+  <p class="muted">Message landlord on a single home never presses Send, whatever this says.</p>
+  <script src="options.js"></script>
+</body>
+</html>
