@@ -45,9 +45,16 @@ It never presses Send when it is not sure: no button whose words are plainly "Se
 
 ### Asking twice
 
-- The same `batchId` again gets the first answer back. Nothing opens and nothing is pressed. This still holds after the browser restarts.
-- A batch that was started but never finished (the browser closed halfway) is refused the second time, with a note to check the tabs it opened.
-- The extension also remembers each home it pressed Send for. If a later batch carries the same home with the same draft, a message that went is reported as sent again without opening anything. If Send was pressed but the page never confirmed it, the listing is opened and filled only, with a note to check the sent messages first. A message is never sent twice by the extension.
+The map gives every tap on Send its own `batchId` (the claim, its homes, and a part that is new on each tap). So a person who closed the tabs without sending can tap again and the listings open again. Two rules keep that safe:
+
+- **The same `batchId` again** gets the first answer back. Nothing opens and nothing is pressed. This still holds after the browser restarts. A batch that was started but never finished (the browser closed halfway) is refused the second time, with a note to check the tabs it opened.
+- **The same home again, under a new `batchId`**, is where a second send is stopped. The extension remembers each home it pressed Send for:
+  - the same home and the same draft, and the message went: it is reported as sent again, and nothing opens;
+  - Send was pressed but the page never confirmed it: the listing is opened and filled only, with a note to check the sent messages first;
+  - the first batch is still waiting on that listing: nothing opens for it, and the answer says it is still open from the last Send all;
+  - the home was only filled in before (the setting was off): it opens and is filled again.
+
+The extension never presses Send twice for the same home and draft. What it cannot know is a Send the person pressed by hand: the map covers that with its "I sent it" button, after which the home is left out of the next batch.
 
 ### What a result means
 

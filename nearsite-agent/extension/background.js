@@ -28,6 +28,7 @@ const TAB_MESSAGES = ["ready", "press-send", "batch-result"];
 
 const NOT_CONFIRMED = "Send was pressed, but the page did not show that the message went. Check this tab.";
 const PRESSED_BEFORE = "Send was pressed for this home before and the page did not confirm it. Check your sent messages before sending again.";
+const STILL_OPEN = "This listing is still open from your last Send all. Finish it in its tab.";
 
 /** The listing as a URL when it is https on Furnished Finder or Zillow, else null. */
 function listingUrl(url) {
@@ -109,6 +110,7 @@ async function pool(items, atOnce, work) {
 function createBridge(d) {
   const live = new Map(); // tabId -> the listing a batch is waiting on. Gone if the worker stops: then nothing is pressed.
   const running = new Map(); // batchId -> the answer being worked out
+  const working = new Set(); // homes a batch is working right now (see workItem)
 
   const sendOn = async () => {
     try { return (await d.sendOn()) === true; } catch { return false; } // an unreadable setting is off
@@ -144,8 +146,23 @@ function createBridge(d) {
 
   const result = (homeId, filled, sent, error) => (error ? { homeId, filled, sent, error } : { homeId, filled, sent });
 
-  /** One listing: open it, wait for its page to say what happened, never throw. */
+  /**
+   * One listing, never throws. A home is worked by one batch at a time: every tap on the map is a batch of its own,
+   * and two of them must never both press Send for the same home. A second batch that carries a home while the first
+   * is still waiting on it opens nothing for that home.
+   */
   async function workItem(item, send, windowId) {
+    if (working.has(item.homeId)) return result(item.homeId, false, false, STILL_OPEN);
+    working.add(item.homeId);
+    try {
+      return await openAndWait(item, send, windowId);
+    } finally {
+      working.delete(item.homeId);
+    }
+  }
+
+  /** Open the listing and wait for its page to say what happened. */
+  async function openAndWait(item, send, windowId) {
     const draft = fingerprint(item.draft);
     let earlier;
     try { earlier = await d.homes.get(item.homeId); } catch { return result(item.homeId, false, false, "The extension could not read its notes, so this listing was not opened."); }

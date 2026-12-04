@@ -10,18 +10,20 @@ import {
   agentPollDelay,
   canSubmit,
   claimCounts,
+  createTeller,
   homeActions,
   homeStep,
   parseAgentEvent,
   readSendAllReply,
   reportSiteMessagesSent,
+  sendAllItem,
   sendAllLine,
   sendAllNote,
   siteMessageSentEvent,
   toAgentState,
   untoldNote,
 } from "../../lib/agent-graph.ts";
-import { SEND_ALL_MAX, sendAllBatch, type CockpitHome } from "../../lib/cockpit.ts";
+import { SEND_ALL_MAX, sendAllBatch, sendAllTapId, type CockpitHome } from "../../lib/cockpit.ts";
 
 const answer = {
   ok: true,
@@ -259,6 +261,84 @@ test("Send all wording: the result of the send, each listing's line, and the not
   assert.equal(untoldNote(["A", "B", "C"]), "The messages to A, B and C went, but the agent could not be told. Don't send them again: tell the agent again.");
 });
 
+test("I sent it: one home is told once, however often it is pressed, and a failed post can be tried again", async () => {
+  const posts: { claimId: string; body: Record<string, unknown> }[] = [];
+  let fail = new Set<string>();
+  const gate: { open: (() => void) | null } = { open: null };
+  const post = async (claimId: string, body: Record<string, unknown>) => {
+    posts.push({ claimId, body });
+    if (gate.open === null) await new Promise<void>((go) => { gate.open = go; }); // the first post waits until let go
+    return !fail.has(String(body.homeKey));
+  };
+  let name = "Alex (example)";
+  let changes = 0;
+  const teller = createTeller("9900000001", post, () => name);
+  const onChange = () => { changes++; };
+
+  // Two quick presses for the same home while the first post is still on its way: one post.
+  const first = teller.tell(["h4"], onChange);
+  assert.deepEqual([...teller.state()], [["h4", "telling"]]);
+  const second = teller.tell(["h4"], onChange);
+  assert.deepEqual(await second, { told: [], failed: [] });
+  assert.equal(posts.length, 1);
+  assert.ok(gate.open, "the first post is still on its way");
+  gate.open();
+  assert.deepEqual(await first, { told: ["h4"], failed: [] });
+  assert.deepEqual(posts, [{ claimId: "9900000001", body: { type: "person_action", homeKey: "h4", action: "site_message_sent", by: "Alex (example)" } }]);
+  assert.deepEqual([...teller.state()], [["h4", "told"]]);
+  assert.equal(changes, 2, "once when the post starts, once when it ends");
+
+  // Recorded: pressing again, alone or with others, never posts for it again.
+  assert.deepEqual(await teller.tell(["h4"], onChange), { told: [], failed: [] });
+  assert.equal(posts.length, 1);
+  assert.equal(changes, 2);
+
+  // A post that fails leaves the home untold, and it can be told again. The others are not posted a second time.
+  fail = new Set(["h5"]);
+  name = "Sam Sample";
+  assert.deepEqual(await teller.tell(["h4", "h5", "h6", "h5"]), { told: ["h6"], failed: ["h5"] });
+  assert.deepEqual(posts.slice(1).map((p) => [p.body.homeKey, p.body.by]), [["h5", "Sam Sample"], ["h6", "Sam Sample"]], "the name is read at each post");
+  assert.deepEqual([...teller.state()], [["h4", "told"], ["h5", "untold"], ["h6", "told"]]);
+  fail = new Set();
+  assert.deepEqual(await teller.tell(["h5", "h6"]), { told: ["h5"], failed: [] });
+  assert.deepEqual(posts.map((p) => p.body.homeKey), ["h4", "h5", "h6", "h5"]);
+  assert.deepEqual([...teller.state().values()], ["told", "told", "told"]);
+  // Every body is one the event route's parser takes, and the state handed out is a copy.
+  for (const p of posts) assert.equal(parseAgentEvent(p.body).ok, true);
+  (teller.state() as unknown as Map<string, string>).delete("h4");
+  assert.equal(teller.state().get("h4"), "told");
+
+  // No name, or a name that cannot be read: the post still goes, without one.
+  const quiet: Record<string, unknown>[] = [];
+  const nameless = createTeller("9900000001", async (_c, body) => { quiet.push(body); return true; }, () => { throw new Error("storage is blocked"); });
+  assert.deepEqual(await nameless.tell(["h1"]), { told: ["h1"], failed: [] });
+  assert.deepEqual(await createTeller("9900000001", async (_c, body) => { quiet.push(body); return true; }).tell(["h2"]), { told: ["h2"], failed: [] });
+  assert.deepEqual(quiet, [
+    { type: "person_action", homeKey: "h1", action: "site_message_sent" },
+    { type: "person_action", homeKey: "h2", action: "site_message_sent" },
+  ]);
+});
+
+test("each listing of a worked batch: the I sent it button shows only while it is the person's to say", () => {
+  const filled = { homeId: "h4", filled: true, sent: false, error: null };
+  const noBox = { homeId: "h4", filled: false, sent: false, error: "The message box was not found." };
+  const sent = { homeId: "h4", filled: true, sent: true, error: null };
+  // The extension only filled it in (its send setting is off): the person presses Send, then says so.
+  assert.deepEqual(sendAllItem(filled), { state: "open", line: "Filled in. Press Send in its tab.", canSay: true, saying: false });
+  assert.deepEqual(sendAllItem(filled, null), sendAllItem(filled));
+  assert.deepEqual(sendAllItem(noBox), { state: "open", line: "The message box was not found.", canSay: true, saying: false });
+  // Pressed: nothing more to press while it is recorded, and nothing ever again once it is.
+  assert.deepEqual(sendAllItem(filled, "telling"), { state: "open", line: "Filled in. Press Send in its tab.", canSay: false, saying: true });
+  assert.deepEqual(sendAllItem(filled, "told"), { state: "recorded", line: "Recorded as sent", canSay: false, saying: false });
+  assert.deepEqual(sendAllItem(noBox, "told"), { state: "recorded", line: "Recorded as sent", canSay: false, saying: false });
+  // The post failed: the retry is the note's "Tell the agent again", not a second "I sent it".
+  assert.deepEqual(sendAllItem(filled, "untold"), { state: "untold", line: "Not recorded yet", canSay: false, saying: false });
+  // The extension sent it: never the person's to say, whatever the agent has been told so far.
+  for (const told of [undefined, "telling", "told", "untold"] as const) {
+    assert.deepEqual(sendAllItem(sent, told), { state: "sent", line: "Sent", canSay: false, saying: false });
+  }
+});
+
 test("the batch the map hands over is one the extension's rules take, and its homes are the ones reported back", () => {
   const home = (o: Partial<CockpitHome>): CockpitHome => ({
     homeKey: "h1", title: "Lakeside cottage", source: "furnished_finder", status: "site_message", listingUrl: "https://www.furnishedfinder.com/property/000003",
@@ -292,10 +372,22 @@ test("the map and the extension agree on a batch: the extension's own check take
   assert.deepEqual(taken, { ok: true, batchId: many.batchId, items: many.items });
   // The same batch without the tap is refused, so the tap is what the extension goes by.
   assert.equal(ext.validateBatch({ type: "send-batch", batchId: many.batchId, items: many.items }).ok, false);
+  // What the panel really sends is the id of one tap. Two taps on the same homes are two ids, and the extension
+  // takes both: a repeat of the first would only get the first answer back and open nothing.
+  const tap1 = sendAllTapId(many.batchId, Date.UTC(2026, 11, 4, 15, 0, 0), 0.25);
+  const tap2 = sendAllTapId(many.batchId, Date.UTC(2026, 11, 4, 15, 0, 9), 0.75);
+  assert.notEqual(tap1, tap2);
+  for (const batchId of [tap1, tap2]) {
+    assert.deepEqual(ext.validateBatch({ type: "send-batch", batchId, items: many.items, tapped: true }), { ok: true, batchId, items: many.items });
+  }
+  // Even the longest id a batch can have (ten homes with the longest keys the event route takes) is taken.
+  const long = sendAllBatch("9".repeat(20), Array.from({ length: SEND_ALL_MAX }, (_, i) => home(i + 1, { homeKey: String(i).repeat(80) })));
+  for (const i of long.items) assert.equal(parseAgentEvent(siteMessageSentEvent(i.homeId)).ok, true);
+  assert.equal(ext.validateBatch({ type: "send-batch", batchId: sendAllTapId(long.batchId, Date.UTC(2100, 0, 1), 0.999999), items: long.items, tapped: true }).ok, true);
   // Every site the map puts in a batch is one the extension allows.
   for (const i of many.items) assert.ok(ext.BATCH_HOSTS.includes(new URL(i.url).host), i.url);
   // What the map leaves out, the extension would refuse on its own: neither side leans on the other.
-  const odd = [home(1, { listingUrl: "https://www.airbnb.com/rooms/000001" }), home(2, { listingUrl: "http://www.zillow.com/homedetails/000002" }), home(3, { draft: "" })];
+  const odd = [home(1, { listingUrl: "https://www.airbnb.com/rooms/000001" }), home(2, { listingUrl: "http://www.zillow.com/homedetails/000002" }), home(3, { draft: "" }), home(4, { draft: "   \n" })];
   assert.equal(sendAllBatch("9900000001", odd).items.length, 0);
   for (const h of odd) {
     assert.equal(ext.validateBatch({ type: "send-batch", batchId: "b", items: [{ homeId: h.homeKey, url: h.listingUrl, draft: h.draft ?? "" }], tapped: true }).ok, false, h.homeKey);

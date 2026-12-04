@@ -91,7 +91,8 @@ export function parseAgentEvent(body: unknown): { ok: true; type: AgentEventType
 
 // ---------------------------------------------------------------- Send all: telling the agent a site message went
 // The extension answers a batch with { ok, error?, batchId, results: [{ homeId, filled, sent, error? }] }. For every
-// home it reports as sent, the map posts one person_action through POST /api/claim/:claimId/agent/event.
+// home it reports as sent, the map posts one person_action through POST /api/claim/:claimId/agent/event. A home the
+// extension only filled in is posted the same way once the person says "I sent it" for that one home.
 
 /** The body the map posts once a person's listing-site message went. `by` is the name this device remembers. */
 export function siteMessageSentEvent(homeKey: string, by?: string | null): Record<string, unknown> {
@@ -145,6 +146,50 @@ export async function reportSiteMessagesSent(claimId: string, homeKeys: readonly
     if (!ok) failed.push(homeKey);
   }
   return failed;
+}
+
+/** What the agent has been told about one home whose message went: on its way, recorded, or could not be told. */
+export type AgentTold = "telling" | "told" | "untold";
+
+/**
+ * Remembers which homes of a claim the agent has been told about, so a home is never told twice and never while a
+ * post for it is still on its way (two quick presses post once). A home whose post failed can be told again.
+ * `by` is read at each post (the name this device remembers); `onChange` runs whenever a home's state changes.
+ */
+export function createTeller(claimId: string, post: PostAgentEvent, by?: () => string | null) {
+  const state = new Map<string, AgentTold>();
+  return {
+    /** Every home whose message was said to have gone, and how far telling the agent got (a copy). */
+    state: (): ReadonlyMap<string, AgentTold> => new Map(state),
+    /** Tells the agent about the homes that still need it. Resolves with the ones recorded now and the ones that failed. */
+    async tell(homeKeys: readonly string[], onChange?: () => void): Promise<{ told: string[]; failed: string[] }> {
+      const keys = [...new Set(homeKeys)].filter((k) => state.get(k) !== "telling" && state.get(k) !== "told");
+      if (!keys.length) return { told: [], failed: [] };
+      for (const k of keys) state.set(k, "telling");
+      onChange?.();
+      let name: string | null = null;
+      try { name = by?.() ?? null; } catch { name = null; }
+      const failed = new Set(await reportSiteMessagesSent(claimId, keys, post, name));
+      for (const k of keys) state.set(k, failed.has(k) ? "untold" : "told");
+      onChange?.();
+      return { told: keys.filter((k) => !failed.has(k)), failed: keys.filter((k) => failed.has(k)) };
+    },
+  };
+}
+
+/**
+ * What one listing of a worked batch shows: its line, and whether the person can say "I sent it" (the extension
+ * only fills the box until its own send setting is on, so the person presses Send and says so here).
+ *   sent      the extension sent it. Nothing to press.
+ *   open      not sent. The extension's own line and the "I sent it" button (`saying`: pressed, being recorded).
+ *   recorded  the person said it went and the agent has been told. The button is gone for good.
+ *   untold    the person said it went but the agent could not be told. The note under the list offers to try again.
+ */
+export function sendAllItem(r: SendAllResult, told?: AgentTold | null): { state: "sent" | "open" | "recorded" | "untold"; line: string; canSay: boolean; saying: boolean } {
+  if (r.sent) return { state: "sent", line: "Sent", canSay: false, saying: false };
+  if (told === "told") return { state: "recorded", line: "Recorded as sent", canSay: false, saying: false };
+  if (told === "untold") return { state: "untold", line: "Not recorded yet", canSay: false, saying: false };
+  return { state: "open", line: sendAllLine(r), canSay: told !== "telling", saying: told === "telling" };
 }
 
 /** The line under the batch once the extension has answered. */

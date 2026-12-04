@@ -445,6 +445,87 @@ test("a message that already went is not sent again in a later batch; one presse
   await third;
 });
 
+// The map gives every tap its own batch id, so the rule "a batch is never worked twice" no longer stands between
+// two taps. What stops a second send is what the extension remembers about each home.
+
+test("a new tap is a new batch: with the setting off the listings open again, and Send is still never pressed", async () => {
+  const fake = boot();
+  const items = [item("h1"), item("h2", ZL)];
+  const first = fake.fromMap(batch(items, { batchId: "9900000001:h1,h2@tap1" }));
+  await settle();
+  for (const tab of fake.openTabs()) await fake.fromTab(tab, { type: "batch-result", filled: true, sent: false });
+  assert.deepEqual((await first).results, [{ homeId: "h1", filled: true, sent: false }, { homeId: "h2", filled: true, sent: false }]);
+  // The person closed the tabs without sending, and taps Send all again.
+  for (const tab of fake.openTabs()) fake.closeTab(tab);
+  const second = fake.fromMap(batch(items, { batchId: "9900000001:h1,h2@tap2" }));
+  await settle();
+  assert.deepEqual(fake.calls.tabsCreate.map((c) => c.url), [FF, ZL, FF, ZL], "both listings are opened again");
+  const [t1, t2] = fake.openTabs();
+  for (const [tab, homeId] of [[t1, "h1"], [t2, "h2"]]) {
+    assert.deepEqual(await fake.fromTab(tab, { type: "ready" }), { homeId, draft: DRAFT, batch: true, send: false, pressed: false, held: false });
+    assert.equal(await fake.fromTab(tab, { type: "press-send" }), false);
+    await fake.fromTab(tab, { type: "batch-result", filled: true, sent: true }); // a page's own claim counts for nothing
+  }
+  assert.deepEqual(await second, { ok: true, batchId: "9900000001:h1,h2@tap2", results: [{ homeId: "h1", filled: true, sent: false }, { homeId: "h2", filled: true, sent: false }] });
+  assert.deepEqual(fake.calls.tabsRemove, []);
+});
+
+test("a new tap with the same home and draft does not send twice: what went is reported as sent, and nothing opens", async () => {
+  const fake = boot({ local: ON });
+  let yes = 0;
+  const ask = async (tab) => { const ok = await fake.fromTab(tab, { type: "press-send" }); if (ok === true) yes++; return ok; };
+  const first = fake.fromMap(batch([item("h1")], { batchId: "9900000001:h1@tap1" }));
+  await settle();
+  const [t1] = fake.openTabs();
+  assert.equal(await ask(t1), true);
+  await fake.fromTab(t1, { type: "batch-result", filled: true, sent: true });
+  assert.deepEqual((await first).results, [{ homeId: "h1", filled: true, sent: true }]);
+  // Tap after tap, each with its own id: the answer is "sent" again, and no tab is opened for it.
+  const again = async (browser, n) => {
+    const before = browser.calls.tabsCreate.length;
+    const reply = await browser.fromMap(batch([item("h1")], { batchId: `9900000001:h1@tap${n}` }));
+    assert.deepEqual(reply, { ok: true, batchId: `9900000001:h1@tap${n}`, results: [{ homeId: "h1", filled: true, sent: true }] });
+    assert.equal(browser.calls.tabsCreate.length, before, "no tab is opened for a message that already went");
+  };
+  await again(fake, 2);
+  await again(fake, 3);
+  // The same after the browser stops and restarts the worker.
+  const later = fakeChrome({ local: fake.store.local });
+  bg.start(later.chrome, manualClock());
+  await again(later, 4);
+  assert.ok(openedNothing(later));
+  assert.equal(yes, 1, "Send was allowed once for this home and draft, over every tap");
+});
+
+test("two taps at once: a home is worked by one batch at a time, so Send is never allowed twice for it", async () => {
+  const fake = boot({ local: ON });
+  const Z3 = "https://www.zillow.com/homedetails/000003";
+  const a = fake.fromMap(batch([item("h1"), item("h2", ZL)], { batchId: "9900000001:h1,h2@tap1" }));
+  const b = fake.fromMap(batch([item("h1"), item("h2", ZL), item("h3", Z3)], { batchId: "9900000001:h1,h2,h3@tap2" }));
+  await settle();
+  assert.deepEqual(fake.calls.tabsCreate.map((c) => c.url).sort(), [FF, ZL, Z3].sort(), "one tab per home, not one per tap");
+  const yes = {};
+  for (const tab of fake.openTabs()) {
+    const job = await fake.fromTab(tab, { type: "ready" });
+    yes[job.homeId] = (yes[job.homeId] ?? 0) + ((await fake.fromTab(tab, { type: "press-send" })) === true ? 1 : 0);
+    await fake.fromTab(tab, { type: "batch-result", filled: true, sent: true });
+  }
+  assert.deepEqual(yes, { h1: 1, h2: 1, h3: 1 });
+  const [ra, rb] = [await a, await b];
+  const still = { filled: false, sent: false, error: "This listing is still open from your last Send all. Finish it in its tab." };
+  // Whichever tap got to a home first worked it; the other was told it is still open, and pressed nothing.
+  for (const homeId of ["h1", "h2"]) {
+    const got = [ra, rb].map((r) => r.results.find((x) => x.homeId === homeId));
+    assert.deepEqual(got.filter((x) => x.sent), [{ homeId, filled: true, sent: true }], `${homeId} went once`);
+    assert.deepEqual(got.filter((x) => !x.sent), [{ homeId, ...still }]);
+  }
+  assert.deepEqual(rb.results[2], { homeId: "h3", filled: true, sent: true });
+  // A third tap, once those are done: all three already went, so nothing opens.
+  const c = await fake.fromMap(batch([item("h1"), item("h2", ZL), item("h3", Z3)], { batchId: "9900000001:h1,h2,h3@tap3" }));
+  assert.deepEqual(c.results.map((r) => [r.homeId, r.sent]), [["h1", true], ["h2", true], ["h3", true]]);
+  assert.equal(fake.calls.tabsCreate.length, 3);
+});
+
 // ---------------------------------------------------------------------------------------------- C5: open-listing
 
 test("open-listing is as it was: one docked window, the draft for its page, and never a yes to Send", async () => {
@@ -603,6 +684,35 @@ test("whole path, setting on: Send is pressed exactly once per listing, with the
   assert.deepEqual(await fake.fromMap(msg), reply);
   assert.equal(fake.calls.tabsCreate.length, 2);
   assert.deepEqual([presses.ff, presses.zl], [1, 1]);
+  // A new tap (the map gives it a new id) with the same homes and drafts: they already went. No tab, no press.
+  const tap2 = await fake.fromMap({ ...msg, batchId: `${msg.batchId}@tap2` });
+  assert.deepEqual(tap2, { ...reply, batchId: `${msg.batchId}@tap2` });
+  assert.equal(fake.calls.tabsCreate.length, 2);
+  assert.deepEqual([presses.ff, presses.zl], [1, 1]);
+});
+
+test("whole path, setting on: a second tap while the first is still waiting does not press Send a second time", async (t) => {
+  const presses = {};
+  // A site that takes the press but never shows that the message went: the first tap keeps waiting on it.
+  const fake = boot({ local: ON, JSDOM, pages: { [FF]: listing(presses, "ff", { confirms: false }) } });
+  t.after(fake.shutdown);
+  const draft = "Hello from the first draft";
+  const tap = (n) => fake.fromMap(batch([item("h1", FF, draft)], { batchId: `9900000001:h1@tap${n}` }));
+  const one = tap(1);
+  for (let i = 0; i < 200 && !presses.ff; i++) await settle();
+  assert.equal(presses.ff, 1, "the first tap pressed Send");
+  assert.deepEqual((await tap(2)).results, [{ homeId: "h1", filled: false, sent: false, error: "This listing is still open from your last Send all. Finish it in its tab." }]);
+  assert.equal(fake.calls.tabsCreate.length, 1, "the second tap opened nothing");
+  fake.closeTab(101); // the person closes the tab that never confirmed
+  assert.deepEqual((await one).results, [{ homeId: "h1", filled: true, sent: false, error: "Send was pressed, but the page did not show that the message went. Check this tab." }]);
+  // A third tap, after the first has ended: Send was pressed and never confirmed, so the listing is opened and
+  // filled for the person, and Send is not pressed again.
+  const three = await tap(3);
+  assert.equal(fake.calls.tabsCreate.length, 2);
+  assert.equal(three.results[0].sent, false);
+  assert.match(three.results[0].error, /pressed for this home before/);
+  assert.equal(fake.page(102).document.querySelector("textarea").value, draft);
+  assert.equal(presses.ff, 1, "Send was pressed once over all three taps");
 });
 
 test("whole path, setting on: open-listing fills the box and never presses Send", async (t) => {

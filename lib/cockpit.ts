@@ -120,11 +120,26 @@ export function sendAllBatch(claimId: string, homes: CockpitHome[]) {
     let host = "";
     try { host = h.listingUrl ? new URL(h.listingUrl).host : ""; } catch { host = ""; }
     if (!h.listingUrl?.startsWith("https://") || !SEND_ALL_HOSTS.has(host)) { skipped.push({ homeKey: h.homeKey, reason: "Not a Furnished Finder or Zillow listing" }); continue; }
-    if (!h.draft) { skipped.push({ homeKey: h.homeKey, reason: "No drafted message yet" }); continue; }
+    // What would be sent: a draft that is missing, or only spaces, is no message (the extension refuses a whole
+    // batch for one empty message, so it must not get in).
+    const draft = (h.draft ?? "").slice(0, 2000);
+    if (!draft.trim()) { skipped.push({ homeKey: h.homeKey, reason: "No drafted message yet" }); continue; }
     if (items.length >= SEND_ALL_MAX) { skipped.push({ homeKey: h.homeKey, reason: `Only ${SEND_ALL_MAX} per batch` }); continue; }
-    items.push({ homeId: h.homeKey, url: h.listingUrl, draft: h.draft.slice(0, 2000) });
+    items.push({ homeId: h.homeKey, url: h.listingUrl, draft });
   }
   return { batchId: `${claimId}:${items.map((i) => i.homeId).join(",")}`, items, skipped };
+}
+
+/**
+ * The id of one tap on Send: the claim and its homes, as sendAllBatch names them, plus a part that is new on every
+ * tap (`at` is the time of the tap in milliseconds, `rand` a random number from 0 up to 1). The extension never
+ * works the same id twice, so every tap has to be a batch of its own, or a person who closed the tabs without
+ * sending could never open them again. What stops a message going twice is the extension's own memory of each home.
+ */
+export function sendAllTapId(batchId: string, at: number, rand: number): string {
+  const when = Number.isFinite(at) && at > 0 ? Math.floor(at).toString(36) : "0";
+  const salt = Math.floor((Number.isFinite(rand) ? Math.abs(rand) % 1 : 0) * 36 ** 6).toString(36).padStart(6, "0");
+  return `${batchId}@${when}.${salt}`;
 }
 
 export type ApprovalValue = "approved" | "waiting" | "hold" | "reject";
