@@ -6,6 +6,8 @@
     harness.py --store DIR ingest --event e.json   (or - for stdin)
                  a local run turns a claim's search on with {"type": "search_switch", "claim": "90003", "on": true, "by": "Name"}
     harness.py --store DIR explain --claim 90003
+    harness.py --store DIR projection [--claim 90003]   the short row the map reads for each claim (no landlord
+                 number in it, only its last four digits)
     harness.py --store DIR work [--status queued]
     harness.py --store DIR comms [--claim 90003]   the comms log: what was said and done, oldest first
     harness.py --store DIR assignments             who works each claim
@@ -46,7 +48,7 @@ def simulate(store_dir: Path, now: datetime) -> dict:
 
     def step(name, fn):
         r = fn()
-        log.append({"step": name, "summary": H.summary(st.load())["claims"]["90003"]})
+        log.append({"step": name, "summary": H.summary(st.load())["claims"][H.claim_key("90003")]})
         return r
 
     def ingest(event, when):
@@ -70,7 +72,7 @@ def simulate(store_dir: Path, now: datetime) -> dict:
     step("person ticks one home", lambda: ingest({"type": "human_pick", "claim": "90003", "home": target, "decision": "accept", "by": "searcher"}, t(4)))
     step("person Xs another", lambda: ingest({"type": "human_pick", "claim": "90003", "home": other, "decision": "decline", "by": "searcher"}, t(4)))
     # the property record gives the landlord's contact (synthetic)
-    s = st.load(); s["claims"]["90003"]["homes"][target]["home"]["landlord_phone"] = "+15550100000"; st.save(s)
+    s = st.load(); s["claims"][H.claim_key("90003")]["homes"][target]["home"]["landlord_phone"] = "+15550100000"; st.save(s)
     step("tick (outreach held: switch off)", lambda: H.tick(st, cfg, t(5)))
     step("SIMULATED: outreach agent sent the first text", lambda: ingest({"type": "outreach_sent", "claim": "90003", "home": target, "channel": "sona_text", "at": H._iso(t(6))}, t(6)))
     step("tick", lambda: H.tick(st, cfg, t(7)))
@@ -129,6 +131,8 @@ def main() -> int:
         out = H.ingest(st, ev, now)
     elif a.cmd == "explain":
         out = H.explain(st, a.claim)
+    elif a.cmd == "projection":
+        out = [r for r in H.state_rows(st.load(), config.load()) if not a.claim or r["claim_id"] == H.claim_key(a.claim)]
     elif a.cmd == "work":
         out = [w for w in st.load()["work"].values() if not a.status or w["status"] == a.status]
     elif a.cmd == "comms":
