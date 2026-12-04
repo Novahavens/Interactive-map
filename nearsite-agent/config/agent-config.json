@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "_note": "Every live switch is off. Nothing leaves the building until live.master AND the specific switch are true AND the environment variable NEARSITE_AGENT_LIVE=1 is set. See USER_GUIDE.md, 'Switching it on'. Real pricing, phone numbers and approvers come from the private overlay (see lib/nearsite_core/config.py), never from this file.",
+  "_note": "Every live switch is off. Nothing leaves the building until live.master AND the specific switch are true AND the environment variable NEARSITE_AGENT_LIVE=1 is set. See docs/GO-LIVE-RUNBOOK.md. Real pricing, phone numbers and approvers come from the private overlay (see lib/nearsite_core/config.py), never from this file.",
   "live": {
     "master": false,
     "quo_texts": false,
@@ -109,7 +109,9 @@
       "_note": "Placeholder. The real proposal contact lives in the private overlay."
     },
     "background_check": true,
-    "description_max_chars": 2000
+    "description_max_chars": 2000,
+    "browser_profile_id": "profile_placeholder",
+    "browser_max_concurrent": 2
   },
   "monday": {
     "all_claims_board": 18441658213,

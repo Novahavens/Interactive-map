@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { editSecret } from "@/lib/edit-config";
 import { featureOn } from "@/lib/features";
-import { parseAgentEvent } from "@/lib/agent-graph";
+import { eventAllowed, parseAgentEvent } from "@/lib/agent-graph";
 import { cleanText, clientIp, ID_RE, RateLimiter } from "@/lib/map-agent";
 import { supabase } from "@/lib/supabase";
 import type { ApiError } from "@/lib/types";
@@ -14,13 +14,15 @@ const limiter = new RateLimiter(60, 60_000);
 /**
  * POST /api/claim/:claimId/agent/event   { type, homeKey?, decision? | action?, resumeTo?, by? }
  * Records what a person decided (tick or X a home, press Submit, drop or send back a home) in agent_inbox.
- * The agent picks it up and moves the claim on its graph; nothing is sent from here. Off with `agentGraph`.
+ * The agent picks it up and moves the claim on its graph; nothing is sent from here. With `agentGraph` on it takes
+ * every action. With only `cockpit` on it takes one: the cockpit's Send all recording a sent site message.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ claimId: string }> }) {
   const { claimId } = await ctx.params;
   if (!ID_RE.test(claimId)) return fail(400, "bad_request", "Invalid claim id");
   const secret = editSecret();
-  if (!featureOn("agentGraph") || !secret) return fail(404, "off", "The claims agent is switched off");
+  const on = { agentGraph: featureOn("agentGraph"), cockpit: featureOn("cockpit") };
+  if (!(on.agentGraph || on.cockpit) || !secret) return fail(404, "off", "The claims agent is switched off");
   if (!limiter.allow(clientIp(req.headers))) return fail(429, "rate_limited", "Too many changes, try again in a minute");
 
   let body: unknown;
@@ -31,6 +33,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ claimId: s
   }
   const ev = parseAgentEvent(body);
   if (!ev.ok) return fail(400, "bad_request", ev.error);
+  // The cockpit alone records only a sent site message; every other action needs the agent's own panel to be on.
+  if (!eventAllowed(ev, on)) return fail(404, "off", "The claims agent is switched off");
   const by = cleanText((body as Record<string, unknown>).by, 60);
   if (by === undefined) return fail(400, "bad_request", "Name too long");
 

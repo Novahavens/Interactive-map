@@ -41,22 +41,25 @@ The goal: take searching out of the account managers' job. Every claim gets accu
 
 ## Not live yet
 
-- None of the new database migrations is applied: the agent's tables, `20261201_map_agent_cockpit.sql` and `20261202_claim_search_switch.sql`.
+Everything in the flow is built and switched off. What is left is switching on, and a few things only a person can do.
+
+- None of the new database migrations is applied: the agent's three (approvals, state, comms log and assignments), `20261127_agent_graph.sql`, `20261201_map_agent_cockpit.sql` and `20261202_claim_search_switch.sql`.
 - The agent stays off until William has reviewed the scoring rubric.
-- The Nearsite submit through TinyFish is not built: it needs TinyFish connected and one sign-in to Nearsite.
+- The Nearsite submit through TinyFish is built and has not run on the real portal. It needs one sign-in to Nearsite saved in the automated browser, then one look-only run to confirm the forms.
 - The Slack approval handler is built and tested, and not deployed.
-- *Send all* needs a newer browser extension than the one in this repository: the one here opens one listing at a time and does not take a batch yet.
-- The tables for who works a claim and for the comms log have no migration in this repository yet. Until they exist the cockpit shows the homes with no searcher and an empty log.
+- *Send all* is in the bundled browser extension. The extension is not installed for the team yet, and the message boxes on each listing site have not been checked in a signed-in Chrome. Its own send setting starts off: it fills, a person presses Send.
+- The real pricing, the approver's Slack id, the outreach number and the proposal contact live in a private settings file that still has to be filled.
 
 ## Going live, in order
 
-One step at a time, each watched before the next.
+The procedure, with a check and an undo for every step, is [GO-LIVE-RUNBOOK.md](GO-LIVE-RUNBOOK.md). It starts only when the owner says **"ready to switch on"**. One step at a time, each watched before the next.
 
+0. Preflight: go or no-go.
 1. Add the database tables.
-2. Turn on `cockpit` on a Preview, then for the team.
-3. Turn on searching and ranking. It reads only, and only for claims whose search switch is on.
+2. Turn on `agentGraph` and `cockpit` on a Preview, then for the team.
+3. Start the agent, reading only, and only for claims whose search switch is on.
 4. Turn on texts from William's line.
 5. Turn on Sona calls, only to landlords who agreed.
 6. Turn on *Send all* for listing-site messages.
 7. Turn on the Slack approval card.
-8. Turn on submitting.
+8. Submitting: one look-only run on Nearsite, then homes first, then the proposal.

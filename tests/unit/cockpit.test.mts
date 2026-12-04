@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { APPROVERS, approvalState, commsBrand, commsLines, contactSteps, sendAllBatch, statusBadge, submitRoute, toCockpitResponse, SEND_ALL_MAX, type CockpitHome } from "../../lib/cockpit.ts";
+import { APPROVERS, approvalState, commsBrand, commsLines, contactSteps, sendAllBatch, sendAllTapId, statusBadge, submitRoute, toCockpitResponse, SEND_ALL_MAX, type CockpitHome } from "../../lib/cockpit.ts";
 import { parseFeatures } from "../../lib/feature-keys.ts";
 
 const home = (o: Partial<CockpitHome> = {}): CockpitHome => ({
@@ -54,6 +54,50 @@ test("Send all: only drafted Furnished Finder and Zillow listings over https, at
   assert.equal(b.items.length, SEND_ALL_MAX);
   assert.deepEqual(b.skipped.map((s) => s.homeKey), ["h10", "h11", "x", "y"]);
   assert.ok(b.batchId.startsWith("nearsite:1:h0,h1"));
+});
+
+test("Send all: a draft that is only spaces is no message, and never reaches a batch", () => {
+  const site = (homeKey: string, draft: string | null) => home({ homeKey, status: "site_message", draft });
+  const b = sendAllBatch("9900000001", [
+    site("a", "   "),
+    site("b", "\n\t \r\n"),
+    site("c", "  "),                       // no-break and em spaces
+    site("d", ""),
+    site("e", null),
+    site("f", " ".repeat(2000) + "Hi, is your home free?"), // only spaces would be left once it is cut to 2,000
+    site("g", "  Hi, is your home free?  "),
+  ]);
+  assert.deepEqual(b.items, [{ homeId: "g", url: "https://www.furnishedfinder.com/property/1", draft: "  Hi, is your home free?  " }], "a real draft goes as it was written");
+  assert.deepEqual(b.skipped, ["a", "b", "c", "d", "e", "f"].map((homeKey) => ({ homeKey, reason: "No drafted message yet" })));
+  assert.equal(b.batchId, "9900000001:g");
+  // A blank draft takes no place in the batch: ten real ones after it still all go.
+  const ten = sendAllBatch("9900000001", [site("blank", " "), ...Array.from({ length: SEND_ALL_MAX }, (_, i) => site(`h${i}`, "Hi"))]);
+  assert.equal(ten.items.length, SEND_ALL_MAX);
+  assert.deepEqual(ten.skipped, [{ homeKey: "blank", reason: "No drafted message yet" }]);
+});
+
+test("Send all: every tap gets an id of its own, and the batch itself stays the same", () => {
+  const homes = [home({ homeKey: "h1", status: "site_message" }), home({ homeKey: "h2", status: "site_message" })];
+  const b = sendAllBatch("9900000001", homes);
+  assert.deepEqual(sendAllBatch("9900000001", homes), b, "the same homes give the same batch: nothing in it depends on the moment");
+  assert.equal(b.batchId, "9900000001:h1,h2");
+  const at = Date.UTC(2026, 11, 4, 15, 0, 0);
+  const one = sendAllTapId(b.batchId, at, 0.25);
+  assert.equal(one, `9900000001:h1,h2@${at.toString(36)}.900000`);
+  assert.equal(sendAllTapId(b.batchId, at, 0.25), one, "the same tap is the same id");
+  assert.ok(one.startsWith(`${b.batchId}@`), "the claim and its homes stay readable in the id");
+  // Another moment, or the same millisecond with another draw: another id.
+  assert.notEqual(sendAllTapId(b.batchId, at + 1, 0.25), one);
+  assert.notEqual(sendAllTapId(b.batchId, at, 0.5), one);
+  const many = new Set(Array.from({ length: 500 }, (_, i) => sendAllTapId(b.batchId, at + (i % 5), (i * 7919 % 10007) / 10007)));
+  assert.equal(many.size, 500);
+  // A clock or a draw that makes no sense still gives a well-formed id with a per-tap part.
+  for (const [t, r] of [[NaN, NaN], [-5, -0.5], [Infinity, 2.75], [0, 1]] as const) {
+    assert.match(sendAllTapId(b.batchId, t, r), /^9900000001:h1,h2@[0-9a-z]+\.[0-9a-z]{6}$/);
+  }
+  // The longest id a batch can have fits what the extension takes (1,000 characters).
+  const longest = sendAllBatch("9".repeat(20), Array.from({ length: SEND_ALL_MAX }, (_, i) => home({ homeKey: String(i).repeat(80), status: "site_message" })));
+  assert.ok(sendAllTapId(longest.batchId, Date.UTC(2100, 0, 1), 0.999999).length < 1000);
 });
 
 test("approvals: William alone, for every claim", () => {

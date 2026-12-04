@@ -9,9 +9,12 @@ create table if not exists public.agent_graph (
 
 create table if not exists public.agent_state (
   claim_id text primary key,          -- '<claim_source>:<claim_ref>', e.g. 'nearsite:90003' or 'monday:1234567890'
-                                      -- (the map reads it through map_agent_state in the map's migration)
+                                      -- (the map reads it through map_agent_state in the map's migration).
+                                      -- The agent's own whole copy of a claim sits beside it under
+                                      -- '__state__:<claim_source>:<claim_ref>'; the map never reads that row.
   stage text not null,
-  state jsonb not null,               -- claim, facts, homes (status, facts, history), waiting_on
+  state jsonb not null,               -- the short picture the map shows: stage, waiting_on, approvals, and for each
+                                      -- home its step, title, address, listing page and draft (never a full phone number)
   graph_version text not null,
   updated_at timestamptz not null default now()
 );
