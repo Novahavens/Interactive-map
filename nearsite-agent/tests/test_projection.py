@@ -355,7 +355,10 @@ def test_once_a_person_sent_the_site_message_the_home_reads_messaged(c, tmp_path
 
 # ================================================================ no landlord details
 @pytest.mark.parametrize("number, shown", [
-    ("+15550100000", "***0000"), ("(555) 010-0001", "***0001"), ("555.010.0002 ext 9", "***0029"), (15550100003, "***0003"),
+    ("+15550100000", "***0000"), ("(555) 010-0001", "***0001"), (15550100003, "***0003"),
+    # an extension is not part of the number: the four digits shown are the main number's
+    ("555.010.0002 ext 9", "***0002"), ("+1 555 010 0004 x123", "***0004"), ("555-010-0005 Ext. 77", "***0005"),
+    ("(555) 010-0006, extension 4521", "***0006"), ("5550100007#12", "***0007"), ("5550104 x12345", "***"),
     ("5550104", "***"), ("12", "***"), ("call the office", "***"), (None, None), ("", None)])
 def test_a_number_is_shown_as_its_last_four_digits_or_not_at_all(number, shown):
     assert H.masked_phone({"facts": {"landlord_phone": number}}) == shown
@@ -416,6 +419,104 @@ def test_the_router_applies_a_send_all_row_once_and_refuses_what_it_does_not_kno
     assert after["ff-2"] == before["ff-2"]
     assert [(r["home_key"], r["actor"], r["direction"]) for r in s["outbox"].comms(KEY) if r["summary"] == "Site message sent with Send all"] == [
         ("zl-1", FX.SEARCHER, "out"), ("ff-1", FX.SEARCHER, "out")]
+
+
+# ================================================================ with texts live, a site message is still a person's
+LIVE_ENV = {"NEARSITE_AGENT_LIVE": "1"}
+SITE_HELD = "held: a person sends site messages, not the agent"
+
+
+class _Driver:
+    """One claim in one store, with the text switch live: say a thing, let time pass, read the work and the log."""
+
+    def __init__(self, name, folder, c):
+        self.name, self.c, self.handed = name, c, []
+        if name == "runtime":
+            self.rt, self.ob, dq = R.local(str(folder / "rt.db"), c, LIVE_ENV)
+            self.handed = dq.sent
+            self.rt.start(FX.record(), FX.T0)
+        else:
+            self.rest = FX.Rest()
+            self.store = H.LocalStore(folder / "file") if name == "file" else H.SupabaseStore(self.rest, c, env=LIVE_ENV)
+            H.ingest(self.store, {"type": "claim_new", "claim_record": FX.record()}, FX.at(0), c, LIVE_ENV)
+
+    def say(self, event, m):
+        if self.name == "runtime":
+            self.rt.send(KEY, {**event, "now": FX.iso(m)})
+        else:
+            H.ingest(self.store, {**event, "claim": KEY}, FX.at(m), self.c, LIVE_ENV)
+
+    def tick(self, m):
+        if self.name == "runtime":
+            self.rt.sweep([KEY], FX.at(m))
+        else:
+            H.tick(self.store, self.c, FX.at(m), env=LIVE_ENV)
+
+    def inbox(self, rows, m):
+        marks: dict = {}
+        if self.name == "runtime":
+            R.consume_inbox(self.rt, rows, marks.__setitem__, FX.at(m))
+        else:
+            H.consume_inbox(self.store, rows, marks.__setitem__, FX.at(m), self.c, LIVE_ENV)
+        self.tick(m + 1)
+        return marks
+
+    def work(self, home, kind):
+        """{work id: status} of one home's work of one kind."""
+        got = self.rt.status(KEY)["work"] if self.name == "runtime" else {k: w["status"] for k, w in self.store.load()["work"].items()}
+        return {k: v for k, v in got.items() if k.startswith(f"{KEY}:{home}:{kind}:")}
+
+    def home(self, home):
+        c = self.rt.app.get_state(self.rt.config(KEY)).values["c"] if self.name == "runtime" else self.store.load()["claims"][KEY]
+        return c["homes"][home]
+
+    def log(self, home):
+        rows = self.ob.comms(KEY) if self.name == "runtime" else self.store.comms(KEY) if self.name == "file" else \
+            sorted(self.rest.tables["agent_comms"], key=lambda r: r["at"])
+        return [(r["channel"], r["direction"], r["actor"], r["summary"]) for r in rows if r["home_key"] == home]
+
+
+@pytest.mark.parametrize("name", ["file", "supabase", pytest.param("runtime", marks=needs_runtime)])
+def test_with_texts_live_a_message_for_a_landlord_with_no_number_is_never_handed_to_an_agent(name, tmp_path):
+    c = FX.cfg()
+    c["live"].update(master=True, quo_texts=True, supabase_writes=True)
+    d = _Driver(name, tmp_path, c)
+    d.say({"type": "search_switch", "on": True, "by": FX.SEARCHER, "at": FX.iso(0)}, 0)
+    d.say({"type": "homes_scored", "homes": FX.homes()}, 1)
+    for home in ("ours-1", "ff-1"):
+        d.say({"type": "human_pick", "home": home, "decision": "accept", "by": FX.SEARCHER}, 2)
+    d.tick(3)
+    going = "in_progress" if name == "runtime" else "queued"                    # the runtime hands queued work out at once
+
+    # The home with a number is as before: its text goes to the outreach agent. The one without is held for a person.
+    assert d.work("ours-1", "send_outreach") == {f"{KEY}:ours-1:send_outreach:0": going} and not any("held" in r[3] for r in d.log("ours-1"))
+    assert d.work("ff-1", "send_outreach") == {f"{KEY}:ff-1:send_outreach:0": "held_switch_off"}
+    assert d.log("ff-1") == [("site_message", "none", "agent", "First message to the landlord " + SITE_HELD)]
+    assert [(w["home_key"], w["kind"]) for w in d.handed if w["kind"].startswith("send")] == ([("ours-1", "send_outreach")] if name == "runtime" else [])
+    for m in (4, 5):
+        d.tick(m)                                                               # and it stays held
+    assert d.work("ff-1", "send_outreach") == {f"{KEY}:ff-1:send_outreach:0": "held_switch_off"} and len(d.log("ff-1")) == 1
+    assert H.shown_step(d.home("ff-1")) == "site_message"
+
+    # A person says "I sent it": the home moves to messaged, once.
+    row = {**SEND_ALL, "created_at": FX.iso(6)}
+    marks = d.inbox([row, {**row, "id": 10}], 7)
+    assert marks[9] is None and "not at the site-message step" in marks[10]
+    h = d.home("ff-1")
+    assert (h["status"], h["facts"]["site_message_sent"], h["facts"]["messages_sent"]) == ("messaged", True, 1)
+    assert [r for r in d.log("ff-1") if r[1] == "out"] == [("site_message", "out", FX.SEARCHER, "Site message sent with Send all")]
+
+    # A day with no answer: the follow-up is due. It is a site message too, so no agent gets it.
+    d.tick(60 * 26)
+    d.tick(60 * 26 + 1)
+    assert d.work("ff-1", "send_follow_up") == {f"{KEY}:ff-1:send_follow_up:1": "held_switch_off"}
+    assert d.log("ff-1")[-1] == ("site_message", "none", "agent", "Follow-up to the landlord " + SITE_HELD)
+    assert not [w for w in d.handed if w["home_key"] == "ff-1" and w["kind"].startswith("send")]
+    assert not [r for r in d.log("ff-1") if r[2] == "agent" and r[1] == "out"]   # the agent's log never says it sent one
+
+    # Even if an agent reported a send for that home, the log would not say the agent sent a site message.
+    d.say({"type": "outreach_sent", "home": "ff-1", "message_id": "m-9", "at": FX.iso(60 * 27)}, 60 * 27)
+    assert not [r for r in d.log("ff-1") if r[2] == "agent" and r[1] == "out"]
 
 
 # ================================================================ the command line, and the map's own SQL

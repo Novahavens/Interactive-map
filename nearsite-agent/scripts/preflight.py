@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,13 +37,16 @@ from nearsite_core import config as CFG  # noqa: E402
 
 OVERLAY_NAME = "the private settings file (NEARSITE_AGENT_CONFIG_LOCAL, or config/agent-config.local.json)"
 MIGRATIONS = ("001", "002", "003")
-# Words that mark an id as a stand-in when they are anywhere in it (used for ids only, never for a person's name).
-STAND_IN_WORDS = ("placeholder", "example", "changeme", "change-me", "change_me", "replace", "todo", "your-", "your_", "xxx")
-# A whole value that only holds a place, whatever setting it is in. Compared in lower case, without the brackets or
-# quotes around it. A value that merely contains one of these (a surname, a random id) is not caught by this list.
-STAND_IN_VALUES = frozenset({"null", "none", "nil", "undefined", "tbd", "tba", "tbc", "todo", "to do", "fixme", "n/a", "n.a.", "n.a", "#n/a",
+# Words that mark an id as a stand-in when one is its first or last part ("PLACEHOLDER-profile-id",
+# "your-profile-id-here"). Parts are split at anything that is not a letter or digit. Used for ids only, never for a
+# person's name. A real id that merely has these letters inside a part ("prof_TODOROV_91") is a value.
+STAND_IN_WORDS = frozenset({"placeholder", "example", "changeme", "replace", "replaceme", "todo", "tbd", "fixme", "your", "here"})
+# A whole value that only holds a place, whatever setting it is in. Compared after Unicode folding (full-width
+# letters count), in lower case, without the brackets or quotes around it or the punctuation after it. A value
+# that merely contains one of these (a surname, a random id) is not caught by this list.
+STAND_IN_VALUES = frozenset({"null", "none", "none yet", "nil", "undefined", "tbd", "tba", "tbc", "todo", "to do", "fixme", "n/a", "n.a", "#n/a",
                              "changeme", "change-me", "change_me", "change me", "replaceme", "replace-me", "replace_me", "replace me",
-                             "placeholder", "example", "unknown", "unset", "not set"})
+                             "placeholder", "example", "unknown", "unset", "not set", "not set yet"})
 WRITABLE_NOTE = "the private settings file can be changed by the agent's own user; make it read-only for that user"
 
 
@@ -70,18 +74,25 @@ def _text(v) -> str | None:
 
 def _stand_in(v) -> bool:
     """Does this text only hold a place? Empty or spaces, no letter or digit at all (a dash, a question mark),
-    a run of x, or one of the words people write for "not set yet" (STAND_IN_VALUES), in any case, with or without
-    brackets or quotes around it."""
-    t = str(v).strip().strip("<>[](){}\"'`*").strip().casefold()
-    return not any(ch.isalnum() for ch in t) or t in STAND_IN_VALUES or re.fullmatch(r"x{3,}", t) is not None
+    one x or a run of them, or one of the words people write for "not set yet" (STAND_IN_VALUES), in any case
+    and any Unicode form, with or without brackets or quotes around it or punctuation after it."""
+    t = unicodedata.normalize("NFKC", str(v)).casefold().strip()
+    t = t.lstrip("<[({\"'`* ").rstrip(">])}\"'`* .,;:!?…")   # "n.a." keeps its inner dot and reads "n.a"
+    return not any(ch.isalnum() for ch in t) or t in STAND_IN_VALUES or re.fullmatch(r"x+", t) is not None
+
+
+def _stand_in_id(v: str) -> bool:
+    """Does this id read like a stand-in? Its first or last part is a stand-in word (STAND_IN_WORDS) or a run of x."""
+    parts = [p for p in re.split(r"[^a-z0-9]+", unicodedata.normalize("NFKC", v).casefold()) if p]
+    return any(p in STAND_IN_WORDS or re.fullmatch(r"x{3,}", p) for p in (parts[:1] + parts[-1:]))
 
 
 def _unset(value, committed, stand_in_words: bool = False) -> bool:
     """Has this setting no real value yet? Missing, empty, still what the committed settings say, or a stand-in
-    word (see _stand_in). With `stand_in_words` (for ids, never for a person's name), a value that has a
-    stand-in word anywhere in it counts too."""
+    word (see _stand_in). With `stand_in_words` (for ids, never for a person's name), an id that starts or ends
+    with a stand-in word counts too (see _stand_in_id)."""
     v = _text(value)
-    return v is None or v == _text(committed) or _stand_in(v) or (stand_in_words and any(w in v.lower() for w in STAND_IN_WORDS))
+    return v is None or v == _text(committed) or _stand_in(v) or (stand_in_words and _stand_in_id(v))
 
 
 def _holes(values, committed, path: str) -> list[str]:

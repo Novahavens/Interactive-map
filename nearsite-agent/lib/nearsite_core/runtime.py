@@ -276,6 +276,8 @@ def build(checkpointer, outbox: Outbox, dispatcher: AgentQueue | None = None, cf
             why = None
             if not searching:
                 w, why = {**w, "status": "held_switch_off", "held_by": SW.HELD_BY}, "search"   # the search switch is off: nothing is handed out
+            elif H.is_site_message(state["c"], w.get("home_key"), w["kind"]):
+                w, why = {**w, "status": "held_switch_off"}, "live"   # a listing-site message is a person's to send: never handed out
             elif w.get("switch") and not CFG.is_live(w["switch"], _cfg(), env):
                 w, why = {**w, "status": "held_switch_off"}, "live"   # switch went off since it was queued
             else:
