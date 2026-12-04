@@ -66,7 +66,7 @@ Nearsite has no API, so a hosted automated browser does the typing under one sav
 
 ## Comms log and who works a claim
 
-`migrations/003_comms_and_assignments.sql` adds `agent_comms` (one line per text, call, site message, lookup, note, approval and submit; lines are never changed or deleted) and `agent_assignments` (claim to searcher). The harness and the runtime write a line for each event, once: a replay adds nothing. With a switch off, a text, call or submit is logged as **held**, never as sent. The map's cockpit reads both tables when they exist.
+`migrations/003_comms_and_assignments.sql` adds `agent_comms` (one line per text, call, site message, lookup, note, approval and submit; lines are never changed or deleted) and `agent_assignments` (claim to searcher). The harness and the runtime write a line for each event, once: a replay adds nothing. With a switch off, a text, call or submit is logged as **held**, never as sent. If a write to the log fails, the lines wait in the claim's state and are written on the next step; a claim that has already finished when the database recovers does not retry them, so check the log's last lines for a finished claim after any database outage. The map's cockpit reads both tables when they exist.
 
 ## Before go-live
 

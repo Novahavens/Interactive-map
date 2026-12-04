@@ -1132,3 +1132,15 @@ def test_the_committed_config_gains_two_keys_and_nothing_else_changes():
     assert config.browser_profile_is_placeholder(c) and config.browser_max_concurrent(c) == 2
     assert not config.browser_profile_is_placeholder({"nearsite": {"browser_profile_id": "profile_example_0001"}})
     assert config.browser_profile_is_placeholder({}) and config.browser_max_concurrent({}) == 1
+
+
+def test_a_twenty_home_card_stays_inside_slacks_section_limit(cfg, claim):
+    line = {"address": "1234 Long Street Name, Sampleton, ST 90001", "distance_mi": 3.29, "checker_passed": True,
+            "quote": {"quote_per_day": 168.65, "markup_monthly": 1800.0},
+            "_shown": {"rent_per_day": 168.65, "markup_monthly": 1800.0, "deposit": 1500.0, "fees": 250.0, "available_from": "2026-12-20"}}
+    card = slack_card.build("b-1", [{"claim": claim, "homes": [dict(line, address=f"{n} Long Street Name, Sampleton, ST 90001") for n in range(20)]}], cfg)
+    sections = [b for b in card["blocks"] if b["type"] == "section"]
+    assert len(sections) > 1
+    assert all(len(b["text"]["text"]) <= 3000 for b in sections)
+    assert sum(b["text"]["text"].count("• ") for b in sections) == 20      # every home is still on the card
+    assert len(card["blocks"]) <= 50

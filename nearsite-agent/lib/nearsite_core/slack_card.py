@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from . import approvals as A
 
+SECTION_MAX = 2800   # Slack's limit is 3000 characters of text in one section
+
 
 def _home_line(h: dict) -> str:
     q = h["quote"]
@@ -36,7 +38,18 @@ def _claim_block(item: dict) -> list:
     lines = [f"*Request {c.get('nearsite_claim_id')}* · {c.get('company', '')} · {c.get('city', '')}, {c.get('state', '')} · "
              f"{c.get('beds', '?')} BR · {c.get('move_in')} to {c.get('move_out')}"]
     lines += [_home_line(h) for h in homes]
-    return [{"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}}, {"type": "divider"}]
+    # Slack refuses a section whose text is over 3000 characters, and a 20-home claim with the full figures is
+    # longer than that: the lines go into as many sections as they need.
+    blocks, chunk, size = [], [], 0
+    for ln in lines:
+        if chunk and size + len(ln) + 1 > SECTION_MAX:
+            blocks.append(chunk)
+            chunk, size = [], 0
+        chunk.append(ln[:SECTION_MAX])
+        size += len(ln) + 1
+    if chunk:
+        blocks.append(chunk)
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(c)}} for c in blocks] + [{"type": "divider"}]
 
 
 def build(batch_id: str, items: list[dict], cfg: dict) -> dict:
