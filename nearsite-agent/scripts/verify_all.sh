@@ -19,6 +19,7 @@ run "node: messenger extension" env JSDOM_DIR="$DEPS" node --test "$ROOT/extensi
 run "node: the extension's Send all batch" env JSDOM_DIR="$DEPS" node --test "$ROOT/extension/background.test.cjs"
 run "node: database migration on in-memory Postgres" env PGLITE_DIR="$DEPS" node --test "$ROOT/tests/db/migration.test.mjs"
 run "node: the map's search switch migration on in-memory Postgres" env PGLITE_DIR="$DEPS" node --test "$ROOT/tests/db/search_switch.test.mjs"
+run "node: comms log and assignments on in-memory Postgres" env PGLITE_DIR="$DEPS" node --test "$ROOT/tests/db/comms.test.mjs"
 run "dry run on the fixtures" python3 "$ROOT/scripts/dry_run.py" --out "$OUT"
 echo "dry run report: $OUT/dry_run_report.json"
 [ $fail -eq 0 ] && echo "ALL CHECKS PASSED" || echo "SOME CHECKS FAILED"
