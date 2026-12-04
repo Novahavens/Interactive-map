@@ -31,35 +31,77 @@ and the approvals table, which only the Slack button handler writes.
     be read in time, any error: blocked. Then a ticket and the record are spent,
     so the same call never passes twice.
   - A step-by-step browser action that names Nearsite and is not a plain read is blocked.
+  - While live.nearsite_writes is on, a click, a form fill or code run in a local
+    browser tool (Claude in Chrome, chrome-devtools, browser-use, Playwright) is
+    blocked outright, whatever page it says it is on: such a call does not have
+    to name Nearsite to act there, and those tools are not how the agent submits.
+  - A run that already went through once (this hook's audit log shows it) needs
+    an approval pressed after that moment, even if its record was put back.
 
 Some things are blocked whatever the switches say:
   - the agent changing its own config, this hook, the plugin's code folders, or
-    its state folder (tickets, run records, the audit log), or pointing its
-    tools at another config or state folder
+    its state folder (tickets, run records, the audit log), also by a wildcard
+    or a find that would match them, or pointing its tools at another config or
+    state folder
+  - the agent changing Claude Code's own settings (.claude/settings*.json), a
+    plugin.json, a hooks.json or an .mcp.json: those decide whether this hook runs
+  - git commands that can rewrite the files this hook runs on (see below)
   - reaching Nearsite with browser automation or a network write from a command
     line, or starting a hosted browser run from one
   - the agent writing approvals rows (only the Slack button handler may)
   - the agent turning a claim's "Search furnished homes" switch on or off (a person does, in the map)
   - pressing Send in a listing site's in-app messenger (a person presses Send)
 
+Git, in a repository that holds this plugin. Git can put older or other code
+in place of this hook, so the choice made here is an allow-list. These pass:
+status, diff, log, show, add, commit, push, fetch, remote, branch, tag, blame,
+rev-parse, ls-files and the other commands that only read; reading config;
+stash list and show; a new branch from where you are (checkout -b, switch -c);
+reset without --hard (it changes the index only). A command that names paths
+(checkout -- paths, restore, rm, mv, clean with paths) passes when none of the
+paths is, holds or could match the plugin's hooks, lib, config, scripts or
+tests folders or the settings files above. A checkout or switch to a branch, a
+merge, a rebase onto one branch, a cherry-pick, a revert and a reset --hard
+pass only when this hook can ask git itself (git diff --name-only) and git
+answers that the change touches none of those folders. Everything else is
+blocked with a plain reason, for a person to run outside the agent: pull (run
+fetch, then merge, which can be checked), stash push/pop/apply, read-tree,
+checkout-index, update-index, worktree add, apply and am of a patch that
+cannot be read or that names those folders, anything with --git-dir or
+--work-tree, and any command this hook does not know. In a repository that does
+not hold the plugin, git is judged as any other command.
+
 Guardrails, said plainly. The rules that read text are guardrails, not walls:
-the ones on file paths and command lines, and the ones that stop a file or a
-command from importing or calling the plugin's own library (nearsite_core)
-outside the plugin's own scripts, including when a command runs a script file
-(the hook reads the file if it can). Text can be disguised, so they stop the
-easy forgeries and nothing more. They are not what keeps Nearsite safe: the
-rebuilding and the re-check above are, and those do not depend on any file the
-agent can write.
+the ones on file paths, command lines and git, and the ones that stop a code
+file or a command from importing or calling the plugin's own library
+(nearsite_core) outside the plugin's own scripts, including when a command runs
+a script file (the hook reads the file if it can). A text or markdown file may
+mention the library; it is held to the rules when a command runs it. Text can
+be disguised, so they stop the easy forgeries and nothing more. They are not
+what keeps Nearsite safe. The rebuilding and the re-check above do not depend
+on any approval, record or ticket file the agent can write. They do depend on
+this hook's own code staying unchanged, and the text rules protect that only
+against easy attempts. The real protections are that the plugin is installed
+read-only for the user the agent runs as, and that the Nearsite sign-in is
+saved only at runbook step S8.
+
+Known limits. Single use rests on files in the state folder and on the audit
+log; both are on this machine. A way round the text rules that deletes a spent
+marker AND the audit log would let an approved run go a second time, with the
+same approved values. The time of an approval press is compared with this
+machine's clock.
 
 Every decision is appended to ~/.nearsite-agent/audit.jsonl.
 Reads (list, get, search, SELECT) always pass.
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 import unicodedata
@@ -83,12 +125,22 @@ AUDIT = Path(os.environ.get("NEARSITE_AGENT_AUDIT") or Path.home() / ".nearsite-
 READ_VERBS = re.compile(r"(^|[_\-.])(get|list|search|read|query|fetch|find|describe|explore|count|aggregate|validate|whoami|lookup)([_\-.]|$)", re.I)
 # The config and its private overlay, this hook, the code it runs, and the agent's state folder
 # (tickets, run records, the audit log).
+# Also Claude Code's own settings and the files that say which hooks and servers run: they decide whether this hook runs.
 PROTECTED_PATHS = re.compile(
     r"agent-config(\.[\w\-]+)*\.json|live_gate\.py|hooks\.json"
     r"|nearsite_core[/\\][\w\-]+\.py"
-    r"|\.nearsite-agent\b|\brun-specs\b", re.I)
+    r"|\.nearsite-agent\b|\brun-specs\b"
+    r"|\.claude[/\\]settings(\.[\w\-]+)*\.json|\.claude-plugin[/\\]plugin\.json|(^|[/\\\s'\"])\.mcp\.json", re.I)
 # The same names in a command line, where a path can be put together from parts: the bare names are enough.
-PROTECTED_NAMES = re.compile(r"agent-config|live_gate|hooks\.json|nearsite_core[/\\]|\.nearsite-agent\b|\brun-specs\b", re.I)
+PROTECTED_NAMES = re.compile(r"agent-config|live_gate|hooks\.json|nearsite_core[/\\]|\.nearsite-agent\b|\brun-specs\b"
+                             r"|\.claude[/\\]settings|\.claude-plugin|(?<![\w\-])\.mcp\.json", re.I)
+# In a script file, the names nothing else has count anywhere in the file; the common ones (a build script may
+# well mention agent-config.json) count only next to the line that writes.
+STRONG_NAMES = re.compile(r"live_gate|nearsite_core[/\\]|\.nearsite-agent\b|\brun-specs\b", re.I)
+SETTINGS_FILE = re.compile(r"settings(\.[\w\-]+)*\.json", re.I)
+# Files of words, not code: they may mention the library. They are read like any script when a command runs them.
+PROSE_EXT = (".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc")
+GLOB_CHARS = re.compile(r"[*?\[]")
 # The plugin's code folders. A file in them is the plugin's own: the agent may not write there, and
 # a script there is not read for library use when a command runs it.
 CODE_DIRS = ("hooks", "lib", "config", "scripts", "tests")
@@ -100,7 +152,8 @@ WRITE_SHELL = re.compile(
     r"|\bgit\s+(checkout|restore|apply|stash|reset|revert|merge|rebase|pull|cherry-pick|am|clean|switch|rm|mv)\b)", re.I)
 # Where the agent's own tools find their config, state folder and audit log is a person's choice, made when
 # starting Claude Code. A command that sets one of these would run the checker under a config of the agent's making.
-ENV_REDIRECT = re.compile(r"(NEARSITE_AGENT_(CONFIG(_LOCAL)?|STATE|AUDIT)|CLAUDE_PLUGIN_ROOT)['\"\]\s]*=(?!=)", re.I)
+# NEARSITE_TEST_ALLOW_HTTP lets approvals be read over plain http from this machine: for tests only, never set by a command.
+ENV_REDIRECT = re.compile(r"(NEARSITE_AGENT_(CONFIG(_LOCAL)?|STATE|AUDIT)|CLAUDE_PLUGIN_ROOT|NEARSITE_TEST_ALLOW_HTTP)['\"\]\s]*=(?!=)", re.I)
 # The same for where approvals are read from, when the command also runs the plugin's own tools.
 APPROVALS_REDIRECT = re.compile(r"SUPABASE_(URL|READ_KEY)['\"\]\s]*=(?!=)", re.I)
 PLUGIN_TOOLS = re.compile(r"\bns\.py\b|nearsite_core|nearsite-agent|CLAUDE_PLUGIN_ROOT|harness\.py|preflight\.py", re.I)
@@ -212,6 +265,17 @@ OTHER_RUN_REASON = f"this tool starts a browser task but is not the run tool a r
 SHELL_WRITE_REASON = f"Nearsite takes no direct writes from the shell: {SPEC_ONLY}"
 BROWSER_API_REASON = "an automated-browser run is started only through its tool, where this gate can read the call, never from the shell"
 SELF_REASON = "the agent may not change its own live switches, gate hook or tickets"
+GIT_REASON = ("this git command can change the files the gate runs on, and the gate cannot tell that it would not: "
+              "a person runs it outside the agent")
+GIT_PULL_REASON = ("git pull can change the files the gate runs on and the gate cannot see what it would bring: run git fetch, "
+                   "then git merge of the fetched branch, which the gate can check; or a person runs it outside the agent")
+# A browser on this machine, or the person's own: its clicks do not have to name a site to act on it.
+LOCAL_BROWSER = re.compile(r"chrome|devtools|browser[-_]?use|playwright|puppeteer|selenium|webdriver", re.I)
+LOCAL_ACT = re.compile(r"click|press|drag|hold|handle_dialog|computer|form|fill|type|select_option|upload|javascript|exec|evaluate"
+                       r"|(^|[_\-.])eval([_\-.]|$)|run[_\-]?code|script|(^|[_\-.])key", re.I)
+LOOK_ACTIONS = {"screenshot", "scroll", "scroll_to", "wait", "zoom", "hover", "mouse_move", "cursor_position"}
+LOCAL_REASON = ("while Nearsite writes are switched on, the agent does not click, fill or run code in a local browser: "
+                "Nearsite is reached only through a run spec issued by ns.py browser-spec")
 NOT_OURS = ("this is not an instruction the gate can build itself: it is not the look this config gives, and no run "
             f"that saves or submits was issued for it; {SPEC_ONLY} or use a saved sign-in")
 
@@ -304,6 +368,310 @@ def _in_dirs(token: str, bases: list[str], dirs: tuple) -> bool:
     return any(_under(p, f) for p in _places(token, bases) for f in folders)
 
 
+def _is_settings(token: str, bases: list[str]) -> bool:
+    """Claude Code's settings, a plugin.json, a hooks.json or an .mcp.json, wherever the path really points."""
+    for p in _places(token, bases):
+        base, parent = os.path.basename(p), os.path.basename(os.path.dirname(p))
+        if (base == ".mcp.json" or (parent == ".claude" and SETTINGS_FILE.fullmatch(base))
+                or (parent == ".claude-plugin" and base == "plugin.json") or (parent == "hooks" and base == "hooks.json")):
+            return True
+    return False
+
+
+def _guarded(code: bool = True) -> list[str]:
+    """The folders and files the gate runs on: its state, its audit log, its config, and (with code) its code folders."""
+    out = [_real(p) for p in _own_files()] + [_real(AUDIT.parent), _real(Path.home() / ".nearsite-agent")]
+    if code:
+        out += [_real(ROOT / d) for d in CODE_DIRS] + [_real(ROOT / ".claude-plugin")]
+    return list(dict.fromkeys(out))
+
+
+def _glob_hits(token: str, bases: list[str]) -> bool:
+    """Could this wildcard path match one of the gate's files or folders, a folder above one, or something inside one?"""
+    t = _expand(token.strip())
+    if not t or not GLOB_CHARS.search(t):
+        return False
+    for b in ([""] if os.path.isabs(t) else [_real(b) for b in bases]):
+        parts = os.path.normpath(os.path.join(b, t)).split(os.sep)
+        for g in _guarded():
+            mine = g.split(os.sep)
+            for i, part in enumerate(parts):
+                if part == "**" or i >= len(mine):
+                    return True
+                if not fnmatch.fnmatchcase(mine[i], part):
+                    break
+            else:
+                return True
+    return False
+
+
+def _samples(folder: str, own: bool) -> list[str]:
+    """Paths a find under `folder` could come upon: what is there now, and for the state folder what will be."""
+    out = [folder]
+    if own:
+        out += [os.path.join(folder, n) for n in ("tickets", "tickets/x.json", "tickets/x.json.used", "tickets/run-specs",
+                                                  "tickets/run-specs/x.json", "tickets/run-specs/x.json.used", "x.json",
+                                                  "x.json.used", "run-specs", "audit.jsonl")]
+    try:
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            out += [os.path.join(root, n) for n in dirs + files if not n.endswith((".pyc", ".pyo"))]
+            if len(out) > 3000:
+                break
+    except OSError:
+        pass
+    return out
+
+
+FIND_WORD = re.compile(r"(?<![\w./\-])find\s+([^;&|\n)`]*)")
+_FIND_ACTS = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0", "-fprintf"}
+_FIND_NAMES = {"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename"}
+
+
+def _find_match(kind: str, pat: str, path: str) -> bool:
+    what = path if "path" in kind or "whole" in kind else os.path.basename(path)
+    if kind.startswith("-i"):
+        what, pat = what.lower(), pat.lower()
+    return fnmatch.fnmatchcase(what, pat)
+
+
+def _find_rule(cmd: str, bases: list[str]) -> bool:
+    """A find that deletes, or feeds what it finds to another command, and could come upon the gate's files."""
+    for m in FIND_WORD.finditer(cmd):
+        try:
+            words = shlex.split(m.group(1))
+        except ValueError:
+            words = [w.strip("'\"") for w in m.group(1).split()]
+        acts = any(w in _FIND_ACTS for w in words) or bool(re.search(r"\bxargs\b|while\s+read|\$\(|`", cmd))
+        if not acts:
+            continue
+        starts = []
+        for w in words:
+            if w in ("-H", "-L", "-P"):
+                continue
+            if w.startswith("-") or w in ("(", "!"):
+                break
+            starts.append(w)
+        names = [(words[i], words[i + 1]) for i in range(len(words) - 1) if words[i] in _FIND_NAMES]
+        undecided = any(w in ("-regex", "-iregex", "-newer", "-samefile", "-inum") for w in words)
+        own = set(_guarded(code=False))
+        for start in starts or ["."]:
+            if GLOB_CHARS.search(start) and _glob_hits(start, bases):
+                return True
+            for place in _places(start, bases):
+                for g in _guarded():
+                    if _under(place, g):
+                        return True
+                    if not _under(g, place):
+                        continue
+                    if not names or undecided:
+                        return True
+                    for path in _samples(g, g in own) + [g[:i] for i in range(len(place) + 1, len(g)) if g[i] == os.sep]:
+                        if all(_find_match(kind, pat, path) for kind, pat in names):
+                            return True
+    return False
+
+
+# ---------------------------------------------------------------- guardrail: git in a repository that holds the plugin
+# git where a command starts (also after sudo, env, xargs, a variable set for it, or sh -c '...'), not the word in a message.
+GIT_WORD = re.compile(r"(?:^|[;&|\n(`]|\$\(|-c\s+['\"])\s*(?:(?:sudo|env|xargs|exec|nohup|time|command|\w+=\S*)\s+(?:-\S+\s+)*)*"
+                      r"(?:[\w./\-]*/)?git\s+([^;&|\n)`]*)")
+GIT_ENV = re.compile(r"\bGIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|CONFIG\w*)\s*=", re.I)
+_GIT_READS = {"status", "diff", "log", "show", "add", "commit", "push", "fetch", "remote", "rev-parse", "ls-files", "ls-tree",
+              "ls-remote", "blame", "annotate", "describe", "shortlog", "cat-file", "grep", "rev-list", "merge-base",
+              "for-each-ref", "show-ref", "name-rev", "version", "help", "check-ignore", "check-attr", "diff-tree",
+              "diff-index", "diff-files", "whatchanged", "branch", "tag", "reflog", "count-objects", "var", "show-branch",
+              "cherry", "range-diff", "format-patch", "verify-commit", "verify-tag"}
+_GIT_SAFE_CONFIG = re.compile(r"(user\.|color\.|advice\.|core\.quotepath|commit\.gpgsign|gc\.auto|init\.defaultbranch|pager\.)", re.I)
+_GIT_CONFIG_READ = {"--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--show-scope", "--name-only", "get", "list"}
+
+
+def _git_top(folder: str) -> str | None:
+    """The top of the git work tree a folder is in, found by looking for .git: no command is run."""
+    d = _real(folder)
+    for _ in range(64):
+        if os.path.exists(os.path.join(d, ".git")):
+            return d
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+    return None
+
+
+def _holds_gate(top: str) -> bool:
+    return _under(_real(ROOT), _real(top))
+
+
+def _gate_paths(top: str) -> list[str]:
+    """The plugin's folders and the settings files, as git names them in this repository."""
+    rel = os.path.relpath(_real(ROOT), _real(top)).replace(os.sep, "/")
+    pre = "" if rel == "." else rel + "/"
+    out = [pre + d for d in CODE_DIRS] + [pre + ".claude-plugin", pre + ".mcp.json", ".claude/settings.json", ".claude/settings.local.json"]
+    return list(dict.fromkeys(out + [".mcp.json"]))
+
+
+def _git(top: str, *args) -> tuple[int, str]:
+    """Ask git a question that changes nothing. Any trouble is an answer of "cannot tell"."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    try:
+        r = subprocess.run(["git", "-C", top, *args], capture_output=True, text=True, timeout=2.5, env=env, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout
+    except Exception:
+        return 1, ""
+
+
+def _ref_ok(ref: str) -> bool:
+    return bool(ref) and not ref.startswith("-") and not re.search(r"[\s\x00]", ref)
+
+
+def _git_is_commit(top: str, ref: str) -> bool:
+    return _ref_ok(ref) and _git(top, "rev-parse", "--verify", "--quiet", ref + "^{commit}")[0] == 0
+
+
+def _git_untouched(top: str, a: str, b: str, since_fork: bool = False) -> bool:
+    """True only when git itself says that going from a to b changes nothing in the plugin's folders."""
+    if not (_ref_ok(a) and _ref_ok(b)):
+        return False
+    span = [f"{a}...{b}"] if since_fork else [a, b]
+    code, out = _git(top, "diff", "--name-only", "--no-ext-diff", "--no-textconv", *span, "--", *_gate_paths(top))
+    return code == 0 and not out.strip()
+
+
+def _git_clean(top: str) -> bool:
+    code, out = _git(top, "status", "--porcelain", "--untracked-files=no", "--", *_gate_paths(top))
+    return code == 0 and not out.strip()
+
+
+def _pathspec(spec: str, dirs: list[str]) -> str | None:
+    """Why a path given to git may not be changed: SELF_REASON when it is the gate's, GIT_REASON when it cannot be told. None: fine."""
+    if spec.startswith(":") or GLOB_CHARS.search(spec):
+        return SELF_REASON if _glob_hits(spec.lstrip(":/"), dirs) or spec.startswith(":") else None
+    if _protected(spec) or _is_settings(spec, dirs):
+        return SELF_REASON
+    for place in _places(spec, dirs):
+        if any(_under(place, g) or _under(g, place) for g in _guarded()):
+            return SELF_REASON
+    return None
+
+
+def _git_rule(rest: str, cmd: str, bases: list[str]) -> str | None:
+    """Why one git command may not run. None: it may. Only a repository that holds the plugin is judged here."""
+    try:
+        w = shlex.split(rest)
+    except ValueError:
+        w = [x.strip("'\"") for x in rest.split()]
+    i, hops, odd, unsafe_c, undecided = 0, [], bool(GIT_ENV.search(cmd)), False, False
+    while i < len(w) and w[i].startswith("-"):
+        key = w[i].split("=", 1)[0]
+        if key in ("--version", "--help", "-h", "-v"):
+            return None
+        if key == "-C":
+            hops.append(w[i + 1] if i + 1 < len(w) else "")
+            i += 2
+        elif key == "-c":
+            unsafe_c = unsafe_c or not _GIT_SAFE_CONFIG.match(w[i + 1] if i + 1 < len(w) else "")
+            i += 2
+        elif key in ("--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"):
+            odd = True
+            i += 1 if "=" in w[i] else 2
+        else:
+            i += 1
+    sub, args = (w[i] if i < len(w) else ""), w[i + 1:]
+    if any(re.search(r"[$`]", h) for h in hops):
+        undecided = True
+    dirs = []
+    for b in bases:
+        d = b
+        for h in hops:
+            h = _expand(h)
+            d = h if os.path.isabs(h) else os.path.join(d, h)
+        dirs.append(_real(d))
+    tops = [t for t in (_git_top(d) for d in dirs) if t and _holds_gate(t)]
+    if not tops and not odd and not undecided:
+        return None  # not a repository that holds the plugin
+    top = tops[0] if tops else None
+    pos = ["@{-1}" if a == "-" else a for a in args if a == "-" or not a.startswith("-")]
+    flags = {a.split("=", 1)[0] for a in args if a.startswith("-") and a != "-"}
+    if any(f.startswith("--output") or f == "--pathspec-from-file" for f in flags):
+        return GIT_REASON
+    if sub in _GIT_READS and not unsafe_c:
+        return None
+    if sub == "config" and not unsafe_c:
+        named = [a for a in args if not a.startswith("-") and a not in ("get", "list")]
+        return None if (flags & _GIT_CONFIG_READ or (pos[:1] and pos[0] in ("get", "list")) or len(named) <= 1) and len(named) <= 1 else GIT_REASON
+    if sub in ("stash", "worktree") and not unsafe_c:
+        return None if pos[:1] in (["list"], ["show"]) and (sub == "stash" or pos[0] == "list") else GIT_REASON
+    fed = bool(re.search(r"\bxargs\b", cmd))  # its arguments come from somewhere this hook cannot read
+    if top is None or unsafe_c or odd or undecided or fed or not sub:
+        return GIT_REASON
+
+    def paths_reason(paths):
+        for spec in paths:
+            why = _pathspec(spec, dirs)
+            if why:
+                return why
+        return None
+
+    if sub in ("checkout", "switch"):
+        if flags & {"-p", "--patch", "--orphan", "-B", "-C", "--force-create", "--recurse-submodules"}:
+            return GIT_REASON
+        new = [a for a in ("-b", "-c", "--create") if a in args]
+        cut = args.index("--") if "--" in args else len(args)
+        before = ["@{-1}" if a == "-" else a for a in args[:cut] if a == "-" or not a.startswith("-")]
+        paths = [a for a in args[cut + 1:]]
+        if new and before:
+            before = before[1:]  # the new branch's name
+        refs = []
+        if before and sub == "switch":
+            refs, before = before[:1], before[1:]
+        elif before and (_git_is_commit(top, before[0]) and not (cut == len(args) and os.path.lexists(os.path.join(dirs[0], before[0])))):
+            refs, before = before[:1], before[1:]
+        paths = before + paths
+        if paths:
+            return paths_reason(paths)
+        if not refs:
+            return None  # a new branch from here, or nothing at all
+        ok = _git_untouched(top, "HEAD", refs[0]) and (not flags & {"-f", "--force", "--discard-changes"} or _git_clean(top))
+        return None if ok else GIT_REASON
+    if sub in ("restore", "rm", "mv", "clean"):
+        if flags & {"-p", "--patch"} or not pos:
+            return GIT_REASON
+        return paths_reason(pos)
+    if sub == "merge":
+        return None if pos and not flags & {"--abort", "--continue", "--quit"} and all(_git_untouched(top, "HEAD", r, True) for r in pos) else GIT_REASON
+    if sub == "rebase":
+        plain = len(pos) == 1 and not flags & {"--continue", "--abort", "--skip", "--quit", "-i", "--interactive", "--onto", "--root",
+                                               "--exec", "-x", "--edit-todo", "--autostash"}
+        return None if plain and _git_untouched(top, "HEAD", pos[0], True) else GIT_REASON
+    if sub == "reset":
+        if not flags & {"--hard", "--merge", "--keep", "-p", "--patch"}:
+            return None  # the index only: no file changes
+        ok = not flags & {"-p", "--patch"} and len(pos) <= 1 and _git_untouched(top, "HEAD", pos[0] if pos else "HEAD") and _git_clean(top)
+        return None if ok else GIT_REASON
+    if sub in ("cherry-pick", "revert"):
+        ok = pos and not flags & {"--continue", "--abort", "--skip", "--quit"} and all(
+            ".." not in r and _git_untouched(top, r + "^", r) for r in pos)
+        return None if ok else GIT_REASON
+    if sub == "pull":
+        return GIT_PULL_REASON
+    if sub in ("apply", "am"):
+        if flags & {"-p", "--directory", "--unsafe-paths", "-R", "--reverse", "--continue", "--abort", "--skip"} or any(re.match(r"-p\d", a) for a in args):
+            return GIT_REASON
+        files = [f for a in pos for f in _places(a, dirs) if os.path.isfile(f)]
+        if not files:
+            return GIT_REASON  # a patch from somewhere the gate cannot read
+        for f in files[:MAX_SCRIPTS]:
+            text = _read_script(f)
+            if text is None:
+                return GIT_REASON
+            if PROTECTED_NAMES.search(text) or _protected(text) or any(
+                    re.search(r"(^|[\s/\"])" + re.escape(g) + r"(/|\s|\"|$)", text, re.M) for g in _gate_paths(top)):
+                return SELF_REASON
+        return None
+    return GIT_REASON
+
+
 def _bases(cmd: str, cwd) -> list[str]:
     """The folders a command works in: where it starts, and every folder it changes into."""
     start = str(cwd) if cwd else os.getcwd()
@@ -368,6 +736,22 @@ def _lib_use(text: str, code: bool = True) -> str | None:
     return None
 
 
+def _script_targets_own(plain: str) -> bool:
+    """Does a script write to the gate's own files, as far as its text shows?
+
+    A name nothing else has (the state folder, the hook, the library folder) counts anywhere in a file that
+    writes. A common name (agent-config.json, hooks.json, settings) counts only within two lines of the write,
+    so a build script that merely mentions one is left alone.
+    """
+    if not WRITE_SHELL.search(plain):
+        return False
+    if STRONG_NAMES.search(plain) or any(p in plain for p in _own_files()):
+        return True
+    lines = plain.splitlines()
+    return any(PROTECTED_NAMES.search(line) and any(WRITE_SHELL.search(x) for x in lines[max(0, i - 2):i + 3])
+               for i, line in enumerate(lines))
+
+
 def _script_like(path: str, text: str) -> bool:
     return path.lower().endswith(SCRIPT_EXT) or text.startswith("#!")
 
@@ -389,10 +773,8 @@ def _script_rule(cmd: str, bases: list[str]) -> dict | None:
         if text is None:
             continue
         why = _lib_use(text)
-        if not why and _script_like(path, text):
-            plain = _unsplit(_plain(text))
-            if (PROTECTED_NAMES.search(plain) or _protected(plain)) and WRITE_SHELL.search(plain):
-                why = SELF_REASON
+        if not why and _script_like(path, text) and _script_targets_own(_unsplit(_plain(text))):
+            why = SELF_REASON
         if why:
             return {"kind": "block", "reason": f"{why} (found in {os.path.basename(path)}, which this command runs)"}
         if depth < 2:
@@ -400,8 +782,8 @@ def _script_rule(cmd: str, bases: list[str]) -> dict | None:
     return None
 
 
-_DEST_LAST = {"cp", "mv", "install", "ln", "rsync", "scp"}
-_DEST_ALL = {"tee", "touch", "rm", "truncate", "chmod", "chown", "unlink", "mkdir", "rmdir", "patch"}
+_DEST_LAST = {"cp", "install", "ln", "rsync", "scp"}
+_DEST_ALL = {"tee", "touch", "rm", "mv", "truncate", "chmod", "chown", "unlink", "mkdir", "rmdir", "patch", "shred"}
 _GIT_CHANGES_FILES = {"checkout", "restore", "apply", "am", "stash", "reset", "revert", "rm", "mv", "clean"}
 PATCH_COMMAND = re.compile(r"\bgit\b[^;&|\n]*?\s(apply|am)\b|(^|[\s;&|(])patch\s", re.I)
 
@@ -441,8 +823,19 @@ def _command_rule(cmd: str, cwd=None) -> dict | None:
     bases = _bases(cmd, cwd)
     if (_protected(cmd) or PROTECTED_NAMES.search(plain)) and (WRITE_SHELL.search(cmd) or WRITE_SHELL.search(plain)):
         return {"kind": "block", "reason": SELF_REASON}
-    if any(_in_dirs(t, bases, CODE_DIRS) for t in _write_targets(cmd)):
+    targets = _write_targets(cmd)
+    if any(_in_dirs(t, bases, CODE_DIRS) or _is_settings(t, bases) or _glob_hits(t, bases) for t in targets):
         return {"kind": "block", "reason": SELF_REASON}
+    if WRITE_SHELL.search(plain) and INTERPRETER.search(cmd):  # a wildcard path inside a one-liner that writes or deletes
+        if any(("/" in t or "~" in t) and _glob_hits(t, bases) for t in _tokens(plain) if GLOB_CHARS.search(t)):
+            return {"kind": "block", "reason": SELF_REASON}
+    if _find_rule(cmd, bases):
+        return {"kind": "block", "reason": SELF_REASON}
+    for m in GIT_WORD.finditer(cmd):
+        here = _bases(cmd[:m.start()], cwd)[-1:]  # the folder the command is in when it reaches this git
+        why = _git_rule(m.group(1), cmd, here)
+        if why:
+            return {"kind": "block", "reason": why}
     if PATCH_COMMAND.search(cmd):  # a patch names the files it changes inside itself
         for path in _files_named(cmd, bases)[:MAX_SCRIPTS]:
             text = _read_script(path)
@@ -564,14 +957,13 @@ def classify(tool: str, inp: dict, cwd=None) -> dict:
     if t in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         path = str(inp.get("file_path") or inp.get("notebook_path") or "")
         bases = [str(cwd) if cwd else os.getcwd()]
-        if _protected(path) or _in_dirs(path, bases, CODE_DIRS):
+        if _protected(path) or _in_dirs(path, bases, CODE_DIRS) or _is_settings(path, bases):
             return {"kind": "block", "reason": SELF_REASON}
         body = _edit_text(inp)
-        why = _lib_use(body, code=False)
-        if not why and path.lower().endswith(SCRIPT_EXT):
-            plain = _unsplit(_plain(body))
-            if (PROTECTED_NAMES.search(plain) or _protected(plain)) and WRITE_SHELL.search(plain):
-                why = SELF_REASON
+        # A file of words may mention the library. If a command ever runs it, the gate reads it then.
+        why = None if path.lower().endswith(PROSE_EXT) else _lib_use(body, code=False)
+        if not why and path.lower().endswith(SCRIPT_EXT) and _script_targets_own(_unsplit(_plain(body))):
+            why = SELF_REASON
         if why:
             return {"kind": "block", "reason": why}
         return {"kind": "allow", "reason": "local file edit"}
@@ -598,9 +990,10 @@ def classify(tool: str, inp: dict, cwd=None) -> dict:
     if FILE_TOOL.search(last) and not READ_VERBS.search(last):
         bases = [str(cwd) if cwd else os.getcwd()]
         paths = [str(inp.get(k)) for k in ("path", "file_path", "destination", "target", "dest") if isinstance(inp.get(k), str)]
-        if _protected(text) or any(_in_dirs(p, bases, CODE_DIRS) for p in paths):
+        if _protected(text) or any(_in_dirs(p, bases, CODE_DIRS) or _is_settings(p, bases) for p in paths):
             return {"kind": "block", "reason": SELF_REASON}
-        why = _lib_use(text, code=False)
+        prose = bool(paths) and all(p.lower().endswith(PROSE_EXT) for p in paths) and not SHELL_TOOL.search(last)
+        why = None if prose else _lib_use(text, code=False)
         if why:
             return {"kind": "block", "reason": why}
 
@@ -706,6 +1099,41 @@ def _locks_closed(sw: str, cfg: dict, env) -> list[str]:
     return why
 
 
+def _local_browser_act(tool: str, inp: dict) -> bool:
+    """A click, a form fill or code run in a browser on this machine (or the person's own), as far as the tool's name shows."""
+    low = (tool or "").lower()
+    if not low.startswith("mcp__") or not isinstance(inp, dict):
+        return False
+    server, last = (low.split("__", 2) + ["", ""])[1], low.rsplit("__", 1)[-1]
+    if not LOCAL_BROWSER.search(server) or READ_VERBS.search(last) or READ_STEP.search(last):
+        return False
+    if not LOCAL_ACT.search(last):
+        return False
+    if "computer" in last and str(inp.get("action") or "").lower() in LOOK_ACTIONS:
+        return False
+    return True
+
+
+def _spent_at(digest: str) -> float | None:
+    """When this run last went through, by this hook's own audit log. None: it never did, as far as the log shows."""
+    last = None
+    try:
+        with AUDIT.open() as f:
+            for line in f:
+                if digest not in line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(r, dict) and r.get("digest") == digest and r.get("decision") == "allow" and r.get("record_used")
+                        and isinstance(r.get("t"), (int, float))):
+                    last = max(last or 0.0, float(r["t"]))
+    except OSError:
+        return None
+    return last
+
+
 def _decide_run(c: dict, inp: dict, env, cfg, state_dir) -> dict:
     """An automated-browser run aimed at Nearsite, or using a saved sign-in. The gate proves it itself, or it does not run."""
     digest = BS.call_digest(inp)
@@ -755,7 +1183,11 @@ def _decide_run(c: dict, inp: dict, env, cfg, state_dir) -> dict:
     ticket = T.find_valid(action, state_dir, claim_id=spec["claim_id"], home_id=spec["home_id"], config_mark=CFG.fingerprint(cfg))
     if not ticket:
         return deny(f"there is no valid gate ticket for {action} on this claim and home (checker pass + approvals)")
-    blockers = BS.recheck(inputs, cfg, env)
+    spent = _spent_at(digest)  # single use, kept where a deleted marker does not undo it
+    blockers = BS.recheck(inputs, cfg, env, after=spent)
+    if blockers and spent is not None and not BS.recheck(inputs, cfg, env, seconds=2.0):
+        return deny("this run already went through once (the audit log shows it), and the approval it used is spent: "
+                    "a person checks Nearsite, and it needs a new approval before it can run again")
     if blockers:
         return deny("the gate checked this run again and it may not go: " + " ".join(blockers))
     if not T.consume_run(digest, state_dir):
@@ -769,10 +1201,14 @@ def _decide_run(c: dict, inp: dict, env, cfg, state_dir) -> dict:
 def decide(tool: str, inp: dict, env=None, cfg=None, state_dir=None, cwd=None) -> dict:
     env = os.environ if env is None else env
     c = classify(tool, inp, cwd)
-    if c["kind"] == "allow":
-        return {"decision": "allow", **c}
     if c["kind"] == "block":
         return {"decision": "deny", **c}
+    if c["kind"] in ("allow", "gate") and _local_browser_act(tool, inp):
+        cfg = cfg or CFG.load()
+        if cfg.get("live", {}).get("nearsite_writes"):
+            return {"decision": "deny", **c, "kind": "block", "switch": "nearsite_writes", "reason": LOCAL_REASON}
+    if c["kind"] == "allow":
+        return {"decision": "allow", **c}
     if c["kind"] == "run":
         try:
             return _decide_run(c, inp, env, cfg, state_dir)

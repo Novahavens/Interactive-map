@@ -31,10 +31,12 @@ import re
 import threading
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 from . import payloads as P
 from . import pricing
 
+TEST_ALLOW_HTTP = "NEARSITE_TEST_ALLOW_HTTP"
 ITEM_DIGEST = re.compile(r"[0-9a-f]{64}")
 BATCH_HASH_CHARS = 40   # how much of the hash a batch id ends in
 
@@ -66,12 +68,27 @@ def setup_problems(cfg: dict) -> list[str]:
             for p in need if not (people.get(p) or {}).get("slack_user")]
 
 
-def from_rows(rows: list[dict], batch_id: str, cfg: dict) -> dict:
+def pressed_time(row: dict) -> float | None:
+    """When a row was pressed, as seconds since 1970. None when the row does not say, or not in a form we can read."""
+    raw = str(row.get("pressed_at") or "").strip()
+    if not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw.replace("Z", "+00:00").replace(" ", "T", 1))
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def from_rows(rows: list[dict], batch_id: str, cfg: dict, after: float | None = None) -> dict:
+    """{person: approved|hold|reject|waiting}. With `after`, only presses made later than that moment count."""
     people, need = cfg["approvals"]["people"], required(cfg)
     latest: dict[str, str] = {}
     for r in sorted(rows, key=lambda r: str(r.get("pressed_at") or "")):
         p = r.get("person")
         if r.get("batch_id") != batch_id or p not in need or p not in people:
+            continue
+        if after is not None and not ((pressed_time(r) or 0) > after):
             continue
         slack = people[p].get("slack_user")
         if not slack or r.get("slack_user") != slack:
@@ -81,13 +98,18 @@ def from_rows(rows: list[dict], batch_id: str, cfg: dict) -> dict:
 
 
 def fetch(batch_id: str, cfg: dict, env=None, timeout: float = 15.0) -> list[dict]:
-    """Read-only GET from Supabase REST. Needs SUPABASE_URL and SUPABASE_READ_KEY in `env` (default: the process environment)."""
+    """Read-only GET from Supabase REST. Needs SUPABASE_URL and SUPABASE_READ_KEY in `env` (default: the process environment).
+
+    The address must be https. The one exception is for tests: with NEARSITE_TEST_ALLOW_HTTP=1 in `env`,
+    plain http to this machine itself is accepted. The live gate refuses a command that sets that flag.
+    """
     env = os.environ if env is None else env
     base, key = env.get("SUPABASE_URL"), env.get("SUPABASE_READ_KEY")
     if not base or not key:
         raise RuntimeError("SUPABASE_URL and SUPABASE_READ_KEY are needed to read approvals")
     at = urllib.parse.urlsplit(str(base))
-    if not (at.scheme == "https" or (at.scheme == "http" and at.hostname in ("127.0.0.1", "localhost", "::1"))):
+    for_tests = env.get(TEST_ALLOW_HTTP) == "1" and at.scheme == "http" and at.hostname in ("127.0.0.1", "localhost", "::1")
+    if at.scheme != "https" and not for_tests:
         raise RuntimeError("SUPABASE_URL must be an https address")
     url = f"{str(base).rstrip('/')}/rest/v1/agent_approvals?batch_id=eq.{urllib.parse.quote(str(batch_id), safe='')}&order=pressed_at.asc"
     req = urllib.request.Request(url, headers={"apikey": key, "Authorization": f"Bearer {key}"})
@@ -115,19 +137,21 @@ def _within(seconds: float, fn):
     return box["value"]
 
 
-def read(batch_id: str, cfg: dict, env=None, seconds: float = 4.0) -> dict:
+def read(batch_id: str, cfg: dict, env=None, seconds: float = 4.0, after: float | None = None) -> dict:
     """The approvals for a batch, read from the approvals table now: {person: approved|hold|reject|waiting}.
 
     This is the one read the live gate and `ns.py` both trust: only rows from a configured approver
     with their own Slack id count. Raises when the table cannot be read (no address or key, an
-    error, no answer in time, rows that are not rows); the caller then refuses.
+    error, no answer in time, rows that are not rows); the caller then refuses. With `after`,
+    only presses made later than that moment count (the gate uses it when a run already went
+    through once: the old approval is spent).
     """
     if not isinstance(batch_id, str) or not batch_id.strip():
         raise ValueError("no batch id")
     rows = _within(seconds, lambda: fetch(batch_id, cfg, env, max(1.0, seconds - 0.5)))
     if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
         raise ValueError("the approvals table did not answer with rows")
-    return from_rows(rows, batch_id, cfg)
+    return from_rows(rows, batch_id, cfg, after)
 
 
 # ---------------------------------------------------------------- what one approval covers

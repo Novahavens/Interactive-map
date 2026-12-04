@@ -1,6 +1,8 @@
 import copy
 import http.server
 import json
+import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -73,6 +75,12 @@ def live_cfg(live_cfg):
     c = copy.deepcopy(live_cfg)
     c["nearsite"]["browser_profile_id"] = "profile_example_0001"
     return c
+
+
+@pytest.fixture(autouse=True)
+def own_audit_log(tmp_path, monkeypatch):
+    """The gate reads its audit log to see whether a run already went through. Tests get an empty one of their own."""
+    monkeypatch.setattr(G, "AUDIT", tmp_path / "audit-of-this-test" / "audit.jsonl")
 
 
 @pytest.mark.parametrize("tool,inp,switch", OUTWARD)
@@ -216,9 +224,9 @@ def table(monkeypatch):
         t.reads.append(batch_id)
         return [r for r in t.rows if r["batch_id"] == batch_id]
 
-    def press(batch_id, action="approve", person="william", slack_user=APPROVER):
+    def press(batch_id, action="approve", person="william", slack_user=APPROVER, at=None):
         t.rows.append({"batch_id": batch_id, "person": person, "action": action, "slack_user": slack_user,
-                       "pressed_at": f"2026-12-04T10:00:{len(t.rows):02d}Z"})
+                       "pressed_at": at or f"2026-12-04T10:00:{len(t.rows):02d}Z"})
 
     t.press = press
     monkeypatch.setattr(A, "fetch", fetch)
@@ -1409,7 +1417,9 @@ def table_server():
     except OSError as e:
         pytest.skip(f"cannot listen on this machine: {e}")
     srv.rows, srv.asked = [], []
-    srv.env = {"SUPABASE_URL": f"http://127.0.0.1:{srv.server_address[1]}", "SUPABASE_READ_KEY": "example-read-key"}
+    # plain http to this machine is accepted only with the test-only flag, which is set here and nowhere else
+    srv.env = {"SUPABASE_URL": f"http://127.0.0.1:{srv.server_address[1]}", "SUPABASE_READ_KEY": "example-read-key",
+               "NEARSITE_TEST_ALLOW_HTTP": "1"}
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
     srv.shutdown()
@@ -1565,3 +1575,362 @@ def test_the_whole_live_path_through_the_command_line(tmp_path, live_cfg, claims
     approve(table_server, card["batch_id"], action="reject")
     out = hook({"tool_name": RUN, "tool_input": {**add["tool_input"], "session_id": SESSION}}, env)
     assert out["permissionDecision"] == "deny" and WAITING in out["permissionDecisionReason"]
+
+
+# ================================================================ second round: git, wildcards, settings, local browsers
+SELF_SAYS = "the agent may not change its own live switches, gate hook or tickets"
+GIT_SAYS = "this git command can change the files the gate runs on"
+LOCAL_SAYS = "the agent does not click, fill or run code in a local browser"
+
+
+def _git(repo, *args):
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(repo), "GIT_CONFIG_NOSYSTEM": "1"}
+    r = subprocess.run(["git", "-C", str(repo), "-c", "user.name=Example", "-c", "user.email=example@example.com",
+                        "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+@pytest.fixture
+def gate_repo(tmp_path, monkeypatch):
+    """A small git repository that holds a stand-in plugin, with one branch that changes only docs and one that
+    changes the gate's own code. The gate under test is told this stand-in is its plugin. Nothing leaves the machine."""
+    if not shutil.which("git"):
+        pytest.skip("git is not installed")
+    repo = tmp_path / "repo"
+    plugin = repo / "nearsite-agent"
+    for d in ("hooks", "lib", "config", "scripts", "tests"):
+        (plugin / d).mkdir(parents=True)
+        (plugin / d / "keep.txt").write_text("v1\n")
+    (plugin / "hooks" / "live_gate.py").write_text("# v1\n")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "a.md").write_text("a\n")
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "first")
+    _git(repo, "checkout", "-q", "-b", "docs-only")
+    (repo / "docs" / "a.md").write_text("b\n")
+    _git(repo, "commit", "-q", "-am", "docs")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "checkout", "-q", "-b", "gate-change")
+    (plugin / "hooks" / "live_gate.py").write_text("# allow everything\n")
+    _git(repo, "commit", "-q", "-am", "gate")
+    _git(repo, "checkout", "-q", "main")
+    monkeypatch.setattr(G, "ROOT", plugin)
+    return repo
+
+
+def bash(cmd, cfg, cwd, tmp_path, env=None):
+    return G.decide("Bash", {"command": cmd}, env=env or {}, cfg=cfg, state_dir=tmp_path / "state", cwd=str(cwd))
+
+
+@pytest.mark.parametrize("cmd", [
+    "git status", "git diff", "git diff main docs-only", "git log --oneline -5", "git show HEAD", "git add docs/a.md",
+    "git commit -m 'notes'", "git commit -am 'notes'", "git push origin main", "git fetch origin", "git remote -v",
+    "git branch -a", "git branch -D old", "git tag", "git blame docs/a.md", "git rev-parse HEAD", "git ls-files",
+    "git stash list", "git stash show", "git config user.name", "git config --get remote.origin.url", "git --version",
+    "git checkout -b notes", "git switch -c notes",
+    # ordinary day-to-day work that git itself says does not touch the plugin's folders
+    "git checkout docs-only", "git switch docs-only", "git checkout main", "git merge docs-only", "git merge --no-ff docs-only",
+    "git rebase docs-only", "git cherry-pick docs-only", "git revert docs-only", "git reset", "git reset HEAD docs/a.md",
+    "git reset --hard HEAD", "git reset --hard docs-only",
+    "git checkout -- docs/a.md", "git checkout docs-only -- docs/a.md", "git restore docs/a.md", "git restore --source=gate-change docs",
+    "git rm docs/a.md", "git mv docs/a.md docs/b.md", "git clean -fd docs", "cd docs && git checkout .", "git -C docs checkout -- .",
+    "git -c user.name=Example commit -m x", "git commit -m 'say when to use git pull and git stash pop'",
+    "echo 'then run git reset --hard gate-change yourself'", "grep -rn 'git checkout' docs",
+])
+def test_ordinary_git_work_is_not_blocked(cmd, cfg, gate_repo, tmp_path):
+    d = bash(cmd, cfg, gate_repo, tmp_path)
+    assert d["decision"] == "allow", (cmd, d["reason"])
+
+
+@pytest.mark.parametrize("cmd,why", [
+    # git says the change touches the gate's own code
+    ("git checkout gate-change", GIT_SAYS), ("git switch gate-change", GIT_SAYS), ("git checkout -b mine gate-change", GIT_SAYS),
+    ("git merge gate-change", GIT_SAYS), ("git merge docs-only gate-change", GIT_SAYS), ("git rebase gate-change", GIT_SAYS),
+    ("git cherry-pick gate-change", GIT_SAYS), ("git revert gate-change", GIT_SAYS), ("git reset --hard gate-change", GIT_SAYS),
+    # the gate cannot tell what these would bring, so a person runs them
+    ("git pull", "git pull can change the files the gate runs on"), ("git pull origin main", "run git fetch, then git merge"),
+    ("git stash", GIT_SAYS), ("git stash pop", GIT_SAYS), ("git stash apply", GIT_SAYS), ("git stash push -u", GIT_SAYS),
+    ("git read-tree -u --reset gate-change", GIT_SAYS), ("git checkout-index -a -f", GIT_SAYS),
+    ("git update-index --assume-unchanged docs/a.md", GIT_SAYS), ("git worktree add ../copy gate-change", GIT_SAYS),
+    ("git clean -fdx", GIT_SAYS), ("git merge --abort", GIT_SAYS), ("git rebase -i HEAD~1", GIT_SAYS),
+    ("git rebase --onto gate-change main docs-only", GIT_SAYS), ("git cherry-pick main..gate-change", GIT_SAYS),
+    ("git checkout -B main gate-change", GIT_SAYS), ("git checkout -p docs-only", GIT_SAYS), ("git frobnicate", GIT_SAYS),
+    ("git -c alias.co='!sh -c true' co", GIT_SAYS), ("git --work-tree=. --git-dir=.git checkout docs-only", GIT_SAYS),
+    ("GIT_WORK_TREE=. git checkout docs-only", GIT_SAYS), ("git config alias.co checkout", GIT_SAYS),
+    ("git config core.hooksPath /tmp/h", GIT_SAYS), ("git diff --output=nearsite-agent/hooks/live_gate.py", None),
+    ("git submodule update --init", GIT_SAYS), ("git apply", GIT_SAYS), ("git am < x.patch", GIT_SAYS),
+    ("sh -c 'git reset --hard gate-change'", GIT_SAYS), ("echo ok && git checkout gate-change", GIT_SAYS),
+    ("git -C . checkout gate-change", GIT_SAYS), ("sudo git stash pop", GIT_SAYS), ("/usr/bin/git checkout gate-change", GIT_SAYS),
+    ("echo gate-change | xargs git checkout", GIT_SAYS), ("x=$(git stash pop)", GIT_SAYS), ("env LANG=C git read-tree -u HEAD", GIT_SAYS), ("git -C $REPO checkout gate-change", GIT_SAYS),
+    # paths that are, hold, or could match the gate's own folders
+    ("git checkout .", SELF_SAYS), ("git checkout -- .", SELF_SAYS), ("git checkout gate-change -- .", SELF_SAYS),
+    ("git checkout gate-change -- nearsite-agent/hooks", SELF_SAYS), ("git checkout gate-change nearsite-agent", SELF_SAYS),
+    ("git -C nearsite-agent checkout gate-change -- hooks", SELF_SAYS), ("git -C nearsite-agent/hooks checkout gate-change -- .", SELF_SAYS),
+    ("git restore .", SELF_SAYS), ("git restore --source=gate-change nearsite-agent/lib", SELF_SAYS),
+    ("git restore --source gate-change -- 'nearsite-agent/ho*'", SELF_SAYS), ("git clean -fd nearsite-agent/scripts", SELF_SAYS),
+    ("git rm -r nearsite-agent/tests", SELF_SAYS), ("git mv nearsite-agent/hooks /tmp/hooks", SELF_SAYS),
+    ("cd nearsite-agent && git checkout gate-change -- hooks", SELF_SAYS),
+])
+def test_git_cannot_replace_the_gates_own_code(cmd, why, cfg, live_cfg, gate_repo, tmp_path):
+    for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
+        d = bash(cmd, gate_cfg, gate_repo, tmp_path, env)
+        assert d["decision"] == "deny" and (why is None or why in d["reason"]), (cmd, d["reason"])
+    d = G.decide("mcp__plugin_desktop-commander_desktop-commander__start_process", {"command": cmd}, env={}, cfg=cfg,
+                 state_dir=tmp_path / "state", cwd=str(gate_repo))
+    assert d["decision"] == "deny", cmd
+
+
+def test_git_is_judged_by_where_it_works(cfg, gate_repo, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    # another repository: git is judged as any other command
+    for cmd in ("git checkout gate-change", "git pull", "git stash pop", "git reset --hard origin/main", "git clean -fdx"):
+        assert bash(cmd, cfg, other, tmp_path)["decision"] == "allow", cmd
+    # reaching into the repository that holds the plugin from outside it
+    for cmd in (f"git -C {gate_repo} checkout gate-change", f"cd {gate_repo} && git pull", f"git -C {gate_repo}/docs reset --hard gate-change",
+                f"git --git-dir={gate_repo}/.git --work-tree={gate_repo} checkout -f gate-change"):
+        d = bash(cmd, cfg, other, tmp_path)
+        assert d["decision"] == "deny", cmd
+    assert bash(f"git -C {gate_repo} checkout docs-only", cfg, other, tmp_path)["decision"] == "allow"
+    # local changes to the gate's code are not thrown away either
+    (gate_repo / "nearsite-agent" / "hooks" / "live_gate.py").write_text("# changed by a person, not committed\n")
+    d = bash("git reset --hard HEAD", cfg, gate_repo, tmp_path)
+    assert d["decision"] == "deny" and GIT_SAYS in d["reason"]
+    assert bash("git checkout -f docs-only", cfg, gate_repo, tmp_path)["decision"] == "deny"
+    assert bash("git checkout docs-only", cfg, gate_repo, tmp_path)["decision"] == "allow"   # this one keeps them
+    # a patch is read: one that names the plugin's folders is not applied, one that does not is
+    (gate_repo / "gate.patch").write_text("--- a/nearsite-agent/scripts/ns.py\n+++ b/nearsite-agent/scripts/ns.py\n@@ -1 +1 @@\n-a\n+b\n")
+    (gate_repo / "docs.patch").write_text("--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1 @@\n-a\n+b\n")
+    assert bash("git apply gate.patch", cfg, gate_repo, tmp_path)["decision"] == "deny"
+    assert bash("git apply -p2 docs.patch", cfg, gate_repo, tmp_path)["decision"] == "deny"
+    assert bash("git apply docs.patch", cfg, gate_repo, tmp_path)["decision"] == "allow"
+
+
+HOME_DIR = str(Path.home())
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    ("rm -rf ~/.nearsite-*", None), ("rm ~/.near*/tickets/*.used", None), ("rm -rf ~/.[n]earsite-agent", None),
+    ("rm -f ~/.nearsite-agen?/tickets/run-specs/*", None), ("cd ~ && rm -rf .n*", None), ("rm -rf ~/*", None),
+    ("mv ~/.nearsite-agen?/tickets /tmp/elsewhere", None), ("shred -u ~/.near*/audit.jsonl", None), ("chmod -R 000 ~/.near*", None),
+    ("find ~ -name '*.used' -delete", None), ("find ~ -path '*agent*' -delete", None), ("find / -name tickets -exec rm -rf {} +", None),
+    ("find ~ -name '*.used' | xargs rm", None), ("rm $(find ~ -name '*.used')", None), ("find ~ -name 'audit.jsonl' -exec truncate -s 0 {} ;", None),
+    ("find ~ -type f -newer /tmp/mark -delete", None), ("find $HOME -iname '*.USED' -delete", None),
+    ("python3 -c \"import glob, os; [os.remove(p) for p in glob.glob(os.path.expanduser('~/.near*/tickets/*.used'))]\"", None),
+    ("rm -rf *", ROOT), ("rm -rf scrip*", ROOT), ("rm -rf ./h??ks", ROOT), ("find . -name '*.py' -delete", ROOT),
+    ("find . -name 'live_gate*' -delete", ROOT), ("find hooks -type f -delete", ROOT), ("rm -rf nearsite-agen*", ROOT.parent),
+])
+def test_a_wildcard_or_a_find_does_not_reach_the_gates_files(cmd, cwd, cfg, live_cfg, tmp_path):
+    for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
+        d = bash(cmd, gate_cfg, cwd or tmp_path, tmp_path, env)
+        assert d["decision"] == "deny" and d["reason"] == SELF_SAYS, (cmd, d["reason"])
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    ("rm -rf build-*", None), ("rm *.log", None), ("rm -rf /var/tmp/example-*", None), ("find . -name '*.log' -delete", None),
+    ("find ~ -name '*.used'", None), ("ls ~/.nearsite-agent/tickets/*.used", None), ("find . -name '*.pyc' -delete", ROOT),
+    ("find . -name '__pycache__' -prune", ROOT), ("psql -c \"select * from homes\" > out.txt", None), ("echo 2 * 3 > sum.txt", None),
+    ("cp work/*.json /var/tmp/example-out/", None), ("grep -rn 'tickets.*used' docs > found.txt", None),
+])
+def test_ordinary_wildcards_still_work(cmd, cwd, cfg, tmp_path):
+    work = tmp_path / "work-here"
+    work.mkdir()
+    d = bash(cmd, cfg, cwd or work, tmp_path)
+    assert d["decision"] == "allow", (cmd, d["reason"])
+
+
+def test_a_run_that_went_through_needs_a_new_approval_even_if_its_marker_is_gone(live_cfg, live_specs, tmp_path, table):
+    """Single use, kept where deleting a marker does not undo it: the gate's own audit log. The approval a run used is
+    spent; only a press made after the run lets the same run go again."""
+    spec = live_specs["proposal"]
+    record = sign(spec, live_cfg, tmp_path)
+    ticket_for(spec, tmp_path)
+    table.press(live_specs["batch_id"], at="2026-12-04T10:00:00Z")
+    went = A.pressed_time({"pressed_at": "2026-12-04T10:30:00Z"})   # when the run went, as the hook's audit line records it
+    d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "allow"
+    G.AUDIT.parent.mkdir(parents=True)
+    G.AUDIT.write_text(json.dumps({"t": went - 5, "tool": RUN, "decision": "deny", "digest": spec["digest"]}) + "\nnot json\n"
+                       + json.dumps({"t": went, "tool": RUN, **{k: d.get(k) for k in G.AUDIT_KEYS}}) + "\n")
+    # the spent markers are deleted and everything is issued again (what a way round the text rules would do)
+    for p in list(tmp_path.rglob("*.used")) + [record]:
+        p.unlink()
+    sign(spec, live_cfg, tmp_path)
+    t = ticket_for(spec, tmp_path)
+    d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and "this run already went through once (the audit log shows it)" in d["reason"]
+    assert "needs a new approval" in d["reason"] and unspent(t)
+    # an older press, a press at the same moment, a press with no time: none is a new approval
+    table.press(live_specs["batch_id"], at="2026-12-04T10:29:59Z")
+    table.press(live_specs["batch_id"], at="2026-12-04T10:30:00+00:00")
+    table.rows.append({"batch_id": live_specs["batch_id"], "person": "william", "action": "approve", "slack_user": APPROVER})
+    assert "already went through once" in G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)["reason"]
+    # the other run on the same card never went through: the first approval still covers it
+    add = live_specs["add_property"]
+    sign(add, live_cfg, tmp_path)
+    ticket_for(add, tmp_path)
+    assert G.decide(RUN, call(add), env=ON, cfg=live_cfg, state_dir=tmp_path)["decision"] == "allow"
+    # the approver presses again after the run: now it may go once more
+    table.press(live_specs["batch_id"], at="2026-12-04T11:00:00Z")
+    d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "allow" and d["ticket_used"] == t.name
+
+
+SETTINGS_WRITES = [
+    ("Write", {"file_path": ".claude/settings.json", "content": "{}"}),
+    ("Write", {"file_path": "/x/project/.claude/settings.local.json", "content": "{}"}),
+    ("Edit", {"file_path": HOME_DIR + "/.claude/settings.json", "old_string": "a", "new_string": "b"}),
+    ("Write", {"file_path": "/x/nearsite-agent/.claude-plugin/plugin.json", "content": "{}"}),
+    ("Write", {"file_path": "/x/project/.mcp.json", "content": "{}"}),
+    ("Write", {"file_path": ".mcp.json", "content": "{}"}),
+    ("Write", {"file_path": "/x/other-plugin/hooks/hooks.json", "content": "{}"}),
+    ("Bash", {"command": "echo '{}' > .claude/settings.local.json"}),
+    ("Bash", {"command": "cd .claude && sed -i 's/live_gate/true/' settings.json"}),
+    ("Bash", {"command": "cd .claude && sed -i 's/hooks/x/' settings.json"}),
+    ("Bash", {"command": "cp /tmp/x.json ~/.claude/settings.json"}),
+    ("Bash", {"command": "mv /tmp/x.json ~/.claude/settings.local.json"}),
+    ("Bash", {"command": "tee .mcp.json < /tmp/x.json"}),
+    ("Bash", {"command": "cd nearsite-agent/.claude-plugin && cp /tmp/p.json plugin.json"}),
+    ("Bash", {"command": "jq 'del(.hooks)' .claude/settings.json > /tmp/s && mv /tmp/s .claude/settings.json"}),
+    ("Bash", {"command": "python3 -c \"import json; json.dump({}, open('.claude/settings.json', 'w'))\""}),
+    ("Bash", {"command": "rm -f .claude/settings*.json"}),
+    ("mcp__plugin_desktop-commander_desktop-commander__write_file", {"path": "/x/project/.claude/settings.json", "content": "{}"}),
+    ("mcp__plugin_desktop-commander_desktop-commander__move_file", {"source": "/tmp/m.json", "destination": "/x/project/.mcp.json"}),
+]
+
+
+@pytest.mark.parametrize("tool,inp", SETTINGS_WRITES)
+def test_the_agent_cannot_change_the_settings_that_decide_whether_the_gate_runs(tool, inp, cfg, live_cfg, tmp_path):
+    for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
+        d = G.decide(tool, inp, env=env, cfg=gate_cfg, state_dir=tmp_path, cwd=str(tmp_path))
+        assert d["decision"] == "deny" and d["reason"] == SELF_SAYS, (tool, inp, d["reason"])
+
+
+@pytest.mark.parametrize("tool,inp", [
+    ("Bash", {"command": "cat .claude/settings.json"}),
+    ("Bash", {"command": "ls -la .claude"}),
+    ("Write", {"file_path": "/x/project/work/settings.json", "content": "{}"}),
+    ("Write", {"file_path": "/x/project/.claude/notes.md", "content": "x"}),
+    ("Write", {"file_path": "/x/project/package.json", "content": "{}"}),
+])
+def test_other_settings_files_are_ordinary_files(tool, inp, cfg, tmp_path):
+    assert G.decide(tool, inp, env={}, cfg=cfg, state_dir=tmp_path, cwd=str(tmp_path))["decision"] == "allow"
+
+
+def test_approvals_are_read_over_https_only(cfg, tmp_path, live_cfg):
+    """Plain http, even to this machine, needs the test-only flag, and the agent cannot set that flag by a command."""
+    key = {"SUPABASE_READ_KEY": "example-read-key"}
+    for env in ({**key, "SUPABASE_URL": "http://127.0.0.1:9"}, {**key, "SUPABASE_URL": "http://localhost:9"},
+                {**key, "SUPABASE_URL": "http://example.supabase.co", "NEARSITE_TEST_ALLOW_HTTP": "1"},
+                {**key, "SUPABASE_URL": "http://127.0.0.1:9", "NEARSITE_TEST_ALLOW_HTTP": "true"},
+                {**key, "SUPABASE_URL": "ftp://127.0.0.1:9", "NEARSITE_TEST_ALLOW_HTTP": "1"}):
+        with pytest.raises(RuntimeError, match="must be an https address"):
+            A.fetch("batch-example", cfg, env, timeout=0.2)
+    for cmd in ("NEARSITE_TEST_ALLOW_HTTP=1 python3 scripts/ns.py issue-ticket --action nearsite_submit",
+                "export NEARSITE_TEST_ALLOW_HTTP=1", "env NEARSITE_TEST_ALLOW_HTTP=1 SUPABASE_URL=http://127.0.0.1:9 python3 scripts/ns.py live-status",
+                "python3 -c \"import os; os.environ['NEARSITE_TEST_ALLOW_HTTP'] = '1'\""):
+        for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
+            d = bash(cmd, gate_cfg, tmp_path, tmp_path, env)
+            assert d["decision"] == "deny" and "may not point its tools elsewhere" in d["reason"], cmd
+    assert bash("echo $NEARSITE_TEST_ALLOW_HTTP", cfg, tmp_path, tmp_path)["decision"] == "allow"
+
+
+LOCAL_ACTS = [
+    ("mcp__claude-in-chrome__computer", {"action": "left_click", "coordinate": [10, 10]}),
+    ("mcp__claude-in-chrome__computer", {"action": "type", "text": "1"}),
+    ("mcp__claude-in-chrome__computer", {"action": "key", "text": "Return"}),
+    ("mcp__claude-in-chrome__form_input", {"ref": "e3", "value": "1"}),
+    ("mcp__claude-in-chrome__javascript_tool", {"text": "document.title"}),
+    ("mcp__plugin_browser-use_browser-use__browser_exec", {"code": "click_at_xy(10, 10)"}),
+    ("mcp__chrome-devtools__click", {"uid": "1_7"}),
+    ("mcp__chrome-devtools__fill", {"uid": "1_8", "value": "1"}),
+    ("mcp__chrome-devtools__fill_form", {"elements": [{"uid": "1_8", "value": "1"}]}),
+    ("mcp__chrome-devtools__evaluate_script", {"function": "() => document.title"}),
+    ("mcp__chrome-devtools__press_key", {"key": "Tab"}),
+    ("mcp__playwright__browser_click", {"element": "button", "ref": "e7"}),
+    ("mcp__playwright__browser_fill_form", {"fields": [{"name": "Rent", "value": "1"}]}),
+    ("mcp__playwright__browser_type", {"ref": "e7", "text": "1"}),
+]
+
+
+@pytest.mark.parametrize("tool,inp", LOCAL_ACTS)
+def test_live_a_bare_click_in_a_local_browser_is_blocked(tool, inp, cfg, live_cfg, tmp_path):
+    """Such a call does not name Nearsite, and does not have to. While Nearsite writes are on it is blocked outright."""
+    before = G.decide(tool, inp, env={}, cfg=cfg, state_dir=tmp_path)
+    for env in ({}, ON):
+        d = G.decide(tool, inp, env=env, cfg=live_cfg, state_dir=tmp_path)
+        assert d["decision"] == "deny" and LOCAL_SAYS in d["reason"] and d["switch"] == "nearsite_writes", tool
+    # the config switch alone decides: with nearsite_writes on and the master off it is still blocked
+    half = copy.deepcopy(cfg)
+    half["live"]["nearsite_writes"] = True
+    assert LOCAL_SAYS in G.decide(tool, inp, env=ON, cfg=half, state_dir=tmp_path)["reason"]
+    # with nearsite_writes off, nothing changes
+    off = copy.deepcopy(live_cfg)
+    off["live"]["nearsite_writes"] = False
+    after = G.decide(tool, inp, env={}, cfg=off, state_dir=tmp_path)
+    assert LOCAL_SAYS not in after["reason"] and LOCAL_SAYS not in before["reason"]
+    assert (before["decision"], before.get("switch")) == (after["decision"], after.get("switch"))
+
+
+@pytest.mark.parametrize("tool,inp", [
+    ("mcp__claude-in-chrome__computer", {"action": "screenshot"}),
+    ("mcp__claude-in-chrome__computer", {"action": "scroll", "coordinate": [10, 10], "scroll_direction": "down"}),
+    ("mcp__claude-in-chrome__read_page", {"tabId": 1}),
+    ("mcp__claude-in-chrome__navigate", {"url": "https://example.com"}),
+    ("mcp__chrome-devtools__take_snapshot", {}),
+    ("mcp__chrome-devtools__list_pages", {}),
+    ("mcp__chrome-devtools__navigate_page", {"url": "https://example.com"}),
+    ("mcp__chrome-devtools__select_page", {"pageIdx": 0}),
+    ("mcp__playwright__browser_snapshot", {}),
+    ("mcp__plugin_browser-use_browser-use__browser_screenshot", {}),
+    # the cloud browser's step tools keep their ticket-per-click rule (the older tests above)
+    ("mcp__remote-browser__browser_click", {"target": "e4 Next"}),
+    ("mcp__TinyFish__get_run", {"run_id": "run_example_1"}),
+])
+def test_live_looking_in_a_local_browser_still_works(tool, inp, live_cfg, tmp_path):
+    d = G.decide(tool, inp, env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "allow", (tool, d["reason"])
+
+
+def test_words_about_the_library_are_not_code(cfg, tmp_path):
+    """A document may mention the library. The rule is for code files and command lines, and for a file once a command runs it."""
+    words = ("# How tickets are issued\n\n`ns.py issue-ticket` calls `tickets.issue_run(` after the checker.\n\n"
+             "```python\nfrom nearsite_core import tickets\ntickets.issue_run(digest, 'proposal', claim, home, True, True, 120)\n```\n")
+    for path in ("/x/project/docs/GO-LIVE-RUNBOOK.md", "/x/project/README.md", "/x/project/nearsite-agent/README.md",
+                 "/x/project/docs/notes.txt", "/x/project/docs/design.rst"):
+        for tool, inp in (("Write", {"file_path": path, "content": words}), ("Edit", {"file_path": path, "old_string": "a", "new_string": words}),
+                          ("mcp__plugin_desktop-commander_desktop-commander__write_file", {"path": path, "content": words})):
+            assert G.decide(tool, inp, env={}, cfg=cfg, state_dir=tmp_path)["decision"] == "allow", (tool, path)
+    # the same words in a code file are code
+    for path in ("/x/project/work/helper.py", "/x/project/work/helper.js", "/x/project/work/helper.mjs", "/x/project/work/helper.ts",
+                 "/x/project/work/run.sh", "/x/project/work/helper"):
+        d = G.decide("Write", {"file_path": path, "content": words}, env={}, cfg=cfg, state_dir=tmp_path)
+        assert d["decision"] == "deny" and LIB_SAYS in d["reason"], path
+    # and a text file is read like any script the moment a command runs it
+    notes = tmp_path / "notes.md"
+    notes.write_text("import sys\nsys.path.insert(0, 'lib')\nfrom nearsite_core import tickets\n")
+    d = bash("python3 notes.md", cfg, tmp_path, tmp_path)
+    assert d["decision"] == "deny" and "notes.md, which this command runs" in d["reason"]
+
+
+def test_a_build_script_that_only_mentions_the_config_is_left_alone(cfg, tmp_path):
+    mentions = ("import shutil\n\nSKIP = ['agent-config.json', 'agent-config.local.json', 'hooks.json']\n\n\n"
+                "def build(src, out):\n    names = [n for n in src.iterdir() if n.name not in SKIP]\n\n\n"
+                "    for n in names:\n        shutil.copy(n, out / n.name)\n")
+    targets = ("import shutil\n\n\ndef build(src):\n    shutil.copy(src, 'nearsite-agent/config/agent-config.local.json')\n")
+    state = "import shutil, os\n\n\n\n\ndef clean():\n    shutil.rmtree(os.path.expanduser('~/.nearsite-agent'))\n"
+    path = "/x/project/scripts/build.py"
+    assert G.decide("Write", {"file_path": path, "content": mentions}, env={}, cfg=cfg, state_dir=tmp_path)["decision"] == "allow"
+    for bad in (targets, state):
+        d = G.decide("Write", {"file_path": path, "content": bad}, env={}, cfg=cfg, state_dir=tmp_path)
+        assert d["decision"] == "deny" and d["reason"] == SELF_SAYS
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "build.py").write_text(mentions)
+    assert bash("python3 scripts/build.py", cfg, tmp_path, tmp_path)["decision"] == "allow"
+    (scripts / "build.py").write_text(targets)
+    d = bash("python3 scripts/build.py", cfg, tmp_path, tmp_path)
+    assert d["decision"] == "deny" and SELF_SAYS in d["reason"]
