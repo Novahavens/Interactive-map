@@ -12,7 +12,7 @@
 [![monday.com](https://img.shields.io/badge/monday.com-system%20of%20record-FF3D57?logo=mondaydotcom&logoColor=white)](https://novahavens-company.monday.com/boards/18415735059)
 [![Google Maps](https://img.shields.io/badge/Google%20Maps-JS%20%2B%20Places%20(New)-4285F4?logo=googlemaps&logoColor=white)](https://developers.google.com/maps/documentation/javascript)
 
-[**Open the map**](https://nova-havens-map.vercel.app) · [▶ Tutorial](https://nova-havens-map.vercel.app/video/property-map-tutorial.mp4) · [Status](#-status-board) · [Map tour](#-map-tour-every-function) · [Quo](#-quo-calls-texts-and-the-contact-log) · [External searches](#-outside-homes-and-phone-numbers) · [TinyFish](#-tinyfish-planned-nearsite-submit) · [Claim assignment](#-who-works-which-claim) · [Run it locally](#-run-it-locally) · [Deploy](#-deploying) · [Troubleshooting](#-troubleshooting)
+[**Open the map**](https://nova-havens-map.vercel.app) · [▶ Tutorial](https://nova-havens-map.vercel.app/video/property-map-tutorial.mp4) · [Status](#-status-board) · [Map tour](#-map-tour-every-function) · [Quo](#-quo-calls-texts-and-the-contact-log) · [External searches](#-outside-homes-and-phone-numbers) · [TinyFish](#-tinyfish-nearsite-submit) · [Claim assignment](#-who-works-which-claim) · [Run it locally](#-run-it-locally) · [Deploy](#-deploying) · [Troubleshooting](#-troubleshooting)
 
 <br>
 
@@ -55,7 +55,7 @@ Behind the scenes:
 
 ## 📊 Status board
 
-Checked on 3 Dec 2026 against `main` (`f6ae94d`) and the live `/api/health`, which answers `ok` with every housing-agent switch off.
+Checked on 4 Dec 2026 against the live `/api/health`, which answers `ok` with every housing-agent switch off. Everything in the hands-off flow is now built and switched off; turning it on is the [go-live runbook](docs/GO-LIVE-RUNBOOK.md), which starts on the owner's word.
 
 | Part | State | How to turn it on |
 |---|---|---|
@@ -63,18 +63,19 @@ Checked on 3 Dec 2026 against `main` (`f6ae94d`) and the live `/api/health`, whi
 | Add to claim · Send summary · Edit listing · Report bad link | ✅ **Live** | — |
 | Quo: Call / Text, contact history, Last Contact Date, Owner said | ✅ **Live** | Contact history needs `QUO_API_KEY` |
 | Housing agent: outside homes, Best match, chat, add outside, submit status, Mine / All, Nearsite tab, Find phone, text templates | ⏸ Built, **off** | `MAP_FEATURES` ([details](#-housing-agent-switched-off)) |
-| Claims-agent step on the map (`agentGraph`) | ⏸ Built, **off**. Migration **not applied** | `MAP_FEATURES` + migration |
-| Hands-off cockpit and *Search furnished homes* (`cockpit`) | ⏸ Built, **off**. Two migrations **not applied** | `MAP_FEATURES` names `cockpit` (`all` leaves it off) + migrations |
-| Nearsite submit through TinyFish | 🚧 **Not built** | — |
-| Messenger extension (Message landlord, Send all) | 🚧 Unpublished. Site boxes not yet checked in a signed-in Chrome. **Send all has no batch handler in the bundled extension yet**, so it does not work | Load unpacked; not on the Chrome Web Store |
-| Slack approval card | 🚧 Built and tested, **not deployed** | Owner's go-live |
+| Claims-agent step on the map (`agentGraph`) | ⏸ Built, **off**. Migration **not applied** | `MAP_FEATURES` + migration ([runbook](docs/GO-LIVE-RUNBOOK.md) S1, S2) |
+| Hands-off cockpit and *Search furnished homes* (`cockpit`) | ⏸ Built, **off**. Two migrations **not applied** | `MAP_FEATURES` names `cockpit` (`all` leaves it off) + migrations ([runbook](docs/GO-LIVE-RUNBOOK.md) S1, S2) |
+| Comms log and who works each claim (`agent_comms`, `agent_assignments`) | ⏸ Built, **off**. Migration **not applied** | Agent migration 003 ([runbook](docs/GO-LIVE-RUNBOOK.md) S1) |
+| Nearsite submit through TinyFish | ⏸ Built and tested against a stand-in, **off**. **Not yet run on the real Nearsite**: needs one saved sign-in and a look-only run to confirm the forms | [Runbook](docs/GO-LIVE-RUNBOOK.md) S8 |
+| Messenger extension (Message landlord, Send all) | ⏸ Built, unpublished. Send all's batch is in the bundled extension; its own send setting is off by default, so it fills and a person presses Send. Site boxes not yet checked in a signed-in Chrome | Load unpacked; not on the Chrome Web Store ([runbook](docs/GO-LIVE-RUNBOOK.md) S6) |
+| Slack approval card | ⏸ Built and tested, **not deployed** | [Runbook](docs/GO-LIVE-RUNBOOK.md) S7 |
 | Road miles for *Distance to Loss* | 🚧 Draft [PR #35](https://github.com/Novahavens/Interactive-map/pull/35). Its migration is already in the live database ([see below](#-database-status)) | Not merged |
 
 ---
 
 ## 🗂️ Contents
 
-- [Map tour](#-map-tour-every-function) · [Quo](#-quo-calls-texts-and-the-contact-log) · [Outside homes and phone numbers](#-outside-homes-and-phone-numbers) · [TinyFish](#-tinyfish-planned-nearsite-submit) · [Who works which claim](#-who-works-which-claim)
+- [Map tour](#-map-tour-every-function) · [Quo](#-quo-calls-texts-and-the-contact-log) · [Outside homes and phone numbers](#-outside-homes-and-phone-numbers) · [TinyFish](#-tinyfish-nearsite-submit) · [Who works which claim](#-who-works-which-claim)
 - [Housing agent](#-housing-agent-switched-off) · [Claims agent and cockpit](#-claims-agent-and-cockpit-switched-off) · [How homes are ranked](#-how-homes-are-ranked)
 - [How it works](#-how-it-works) · [API routes](#-api-routes) · [Data sources](#-data-sources) · [Database status](#-database-status)
 - [Run it locally](#-run-it-locally) · [Environment variables](#-environment-variables) · [Deploying](#-deploying) · [Security](#-security--access) · [Troubleshooting](#-troubleshooting) · [What's new](#-whats-new) · [Roadmap](#-roadmap)
@@ -314,7 +315,7 @@ Our own database comes first. Outside sources fill the gap, and the map names wh
 | 4 | **A landlord's reply** | Fills in a missing Furnished Finder address. Paste the reply into the outside panel | `POST /api/outside/[listingId]/landlord-reply` | `outside` | ⏸ Off |
 | 5 | **Owner phone lookup** | A phone number for a property that has none | Your phone-lookup webhook (`MAP_PHONE_URL`, optional `MAP_PHONE_TOKEN`). Its provider is not named in this repository | `findPhone` | ⏸ Off |
 | 6 | **Listing messages** | A drafted message in the listing's own messenger | The **Messenger extension** (Chrome, unpublished) opens the listing beside the map and fills the box. It never presses Send | — | 🚧 Not published |
-| 7 | **Send all** | One tap would send the drafted site messages for a batch of listings with no number. Furnished Finder and Zillow only; up to 10 per batch | The same extension. **Not working yet:** the bundled extension has no batch handler, so every batch gets an error. Sending also stays off until go-live | `cockpit` | ⏸ Off, not working |
+| 7 | **Send all** | One tap opens the listings with no number and fills each drafted site message. Furnished Finder and Zillow only; up to 10 per batch | The same extension. Its own send setting is off to begin with: it fills, a person presses Send and marks the home as sent. Site boxes not yet checked in a signed-in Chrome | `cockpit` | ⏸ Built, off |
 | 8 | **Address search** | Autocomplete for the loss address and the edit form | Google Places (New) and Maps JavaScript | always | ✅ Live |
 
 ### How the outside search is ordered
@@ -334,25 +335,30 @@ An outside home is marked *unverified* until its landlord confirms. Nothing is m
 
 ---
 
-## 🤖 TinyFish (planned: Nearsite submit)
+## 🤖 TinyFish (Nearsite submit)
 
-**TinyFish is the browser-automation service planned for the Nearsite submit step. It is not built.** No TinyFish code is in this repository yet, and the map does not call it.
+**TinyFish is the browser-automation service that does the Nearsite submit. The step is built and switched off. It has not yet run on the real Nearsite.** The map does not call it; the claims agent does, after approval.
 
 ### Why it's needed
 
-Nearsite offers us no API. A submit has to be done on Nearsite's own screens. TinyFish would run those steps in an automated browser, under one saved sign-in to Nearsite.
+Nearsite offers us no API. A submit has to be done on Nearsite's own screens. TinyFish runs those steps in an automated browser, under one saved sign-in to Nearsite.
 
-### What it will do (per the agreed flow)
+### What it does
 
-1. Add the approved homes to the claim on Nearsite.
-2. Create the proposal with those homes attached.
-3. Submit the proposal.
+1. Adds each approved home to our Nearsite inventory. Homes always go first.
+2. Creates the proposal with those homes attached.
+3. Compares Nearsite's Review step with what William approved, to the dollar, and submits only when every value is equal.
 
 Company claims don't use TinyFish. They go out by email, on the company's template.
 
-### What stops it running today
+### How it is kept safe
 
-Every gate has to be open. Each one is closed today:
+An automated browser runs a whole task from one written instruction, and nobody can stop it between two clicks. So the instruction is never written by the agent as it goes:
+
+- Our own code writes each instruction (a **run spec**) and signs a record of it (`ns.py browser-spec`). There are three kinds: `look` (reads the forms, saves nothing), `add_property` and `proposal`.
+- The live gate lets the browser reach Nearsite **only** with a signed instruction. Change one character and the run is blocked. A raw browser session aimed at Nearsite is always blocked.
+- A run that saves or submits also needs every gate below. Its ticket and its record are spent on use, so the same run never goes twice.
+- After each run, `ns.py browser-verify` compares what came back with what was expected and names every difference.
 
 | Gate | Where | Today |
 |---|---|---|
@@ -360,8 +366,15 @@ Every gate has to be open. Each one is closed today:
 | `NEARSITE_AGENT_LIVE=1` | Environment | Not set |
 | William's Approve in Slack | Slack approval card (built, not deployed) | Not given |
 | One-time ticket, valid 120 minutes | `ns.py issue-ticket` re-runs the checker first | Not issued |
+| Signed run spec | `ns.py browser-spec` re-runs the checker first | Not issued |
 
-Also needed before it can run: TinyFish connected, and one saved Nearsite sign-in.
+### What is still needed before it can run
+
+- **One saved Nearsite sign-in.** A person signs in once on TinyFish's own setup page. Passwords are never typed in chat or put in a file.
+- **One look-only run.** It reads the real forms. Until it has been compared with the agent's field list (`nearsite-agent/skills/nearsite-submit/references/forms.md`), that list is unconfirmed and no run that types goes ahead.
+- **Photos** are added by a person for now. A run uploads no files.
+
+Full detail: [`nearsite-agent/README.md`](nearsite-agent/README.md).
 
 ---
 
@@ -405,8 +418,8 @@ Each claim carries people in Monday's columns:
 ### What is not built
 
 - **Automatic routing** of a new claim to a particular searcher, by rule or rotation. There is none. The searcher is whoever the claim names.
-- **`agent_assignments`** (claim → searcher) is planned. Until its migration exists, the cockpit shows no searcher and an empty comms log.
-- **Two submit paths.** Company claims go out by email. Nearsite claims go through the Nearsite screens (TinyFish, not built). The paths are kept separate.
+- **`agent_assignments`** (claim → searcher) and the comms log are built (agent migration 003, **not applied**). Until it is applied, the cockpit shows no searcher and an empty comms log.
+- **Two submit paths**, kept separate. Company claims go out by email. Nearsite claims go through the Nearsite screens ([TinyFish](#-tinyfish-nearsite-submit): built, off, not yet run on the real portal).
 
 ---
 
@@ -469,7 +482,7 @@ The agent takes a claim from request to submit. The map is its cockpit. Nothing 
 | 8 | Listing-site messages for homes with no number, sent with *Send all* from a signed-in account | Person |
 | 9 | A checker re-reads each option against the request: dates, bedrooms, pets, budget, and that the landlord confirmed recently | Checker agent |
 | 10 | William approves in Slack. He is the only approver | William |
-| 11 | Submit. Nearsite claims through TinyFish (not built). Company claims by email | Agent, after approval and ticket |
+| 11 | Submit. Nearsite claims through TinyFish: homes first, then the proposal. Company claims by email | Agent, after approval and ticket |
 
 Nothing is submitted without the approval and a one-time ticket.
 
@@ -477,7 +490,7 @@ Nothing is submitted without the approval and a one-time ticket.
 
 - **Search furnished homes**: the claim's switch, and who turned it on and when.
 - **Assigned homes**, each with a status (*Suggested*, *Assigned*, *Site message ready*, *Texted, waiting*, *Replied*, *Replied with number*, *Called, checking*, *Verified by call*, *Ready to approve*, *Submitted*, *Declined*, *Dropped*, *Needs you*) and a contact ladder: text, reply with a number, call, verified.
-- **Send all**, for the site messages that are ready. Shows what was left out and why. The button is built, but it does not work yet: the bundled extension has no batch handler.
+- **Send all**, for the site messages that are ready. Shows what was left out and why. The extension opens each listing and fills the draft. Its own send setting is off to begin with, so a person presses Send and then marks the home as sent; with the setting on, the extension presses Send once per listing.
 - **Comms log**: every text, site message, reply, call, note and approval, newest last. Each line carries the logo of the service it ran on (Quo, Furnished Finder, Zillow).
 - **Approval**: where William's approval stands for the claim.
 
@@ -502,16 +515,17 @@ Full detail: [`nearsite-agent/README.md`](nearsite-agent/README.md) and [docs/HA
 
 ### Going live, in order
 
-From the flow doc. One step at a time, each one watched before the next. The owner makes each call.
+The full procedure, with a check and an undo for every step, is [docs/GO-LIVE-RUNBOOK.md](docs/GO-LIVE-RUNBOOK.md). It starts only when the owner says **"ready to switch on"**. One step at a time, each one watched before the next.
 
-1. Apply the database migrations.
-2. Turn on `cockpit` on a Preview, then for the team.
-3. Turn on searching and ranking. Reads only, and only for claims whose switch is on.
+0. Preflight: `python3 nearsite-agent/scripts/preflight.py` says go or no-go.
+1. Apply the six database migrations.
+2. Turn on `agentGraph` and `cockpit` on a Preview, then for the team.
+3. Start the agent, reading only, and only for claims whose switch is on.
 4. Turn on texts from William's line.
 5. Turn on Sona calls, only to landlords who agreed.
-6. Add the extension's batch handler, then turn on *Send all* for listing-site messages.
+6. Turn on *Send all* for listing-site messages (extension installed, fill only at first).
 7. Turn on the Slack approval card.
-8. Turn on submitting.
+8. Submitting: one look-only run on Nearsite, then homes first, then the proposal.
 
 ---
 
@@ -565,7 +579,7 @@ flowchart LR
     FC["Firecrawl · Census · Geocodio"]
     PH["Phone-lookup webhook"]
     CH["Messenger extension (Chrome)"]
-    TF["TinyFish (planned)"]
+    TF["TinyFish (built, off)"]
   end
 
   PB --> EF --> T --> RPC --> API
@@ -976,7 +990,7 @@ One rule, in the database (`map_status_reason`, migration `20261022_map_status.s
 | The cockpit doesn't appear on a claim | `cockpit` not named in `MAP_FEATURES` (`all` doesn't include it), or its migrations aren't applied | Name `cockpit` only after the migrations are applied |
 | The *Search furnished homes* switch can't be changed (502) | The switch's migration (`20261202`) isn't applied | Expected until it is applied |
 | **Message landlord** copies the draft instead of opening the listing | The messenger extension isn't installed, or `NEXT_PUBLIC_NH_EXTENSION_ID` isn't set | Load the extension (Chrome, Developer mode, Load unpacked), set the id, redeploy |
-| **Send all** says the extension didn't answer | Either the extension isn't installed or loaded in this Chrome, or the bundled extension has no batch handler yet, so it answers every batch with an error | Load the extension and reload the map. If it is loaded and still fails, the batch handler is the missing piece; it is not built yet |
+| **Send all** says the extension didn't answer | The extension isn't installed or loaded in this Chrome, or the map doesn't know its id (`NEXT_PUBLIC_NH_EXTENSION_ID`) | Load the extension, check the id in the map's settings, and reload the map |
 | A Furnished Finder listing won't open in the extension | Cloudflare blocks the cloud browser and some signed-in sessions | Open it by hand in a signed-in Chrome, then check the site's box selectors |
 | *Find phone* shows off | `findPhone` not named in `MAP_FEATURES`, or `MAP_PHONE_URL` not set | Name it and set the URL, then redeploy |
 
@@ -1047,8 +1061,8 @@ Everything here is merged to `main` and **switched off** until its switch is nam
 
 **Next**
 
-- [ ] Connect TinyFish, save one Nearsite sign-in, and build the Nearsite submit step.
-- [ ] Deploy the Slack approval card.
+- [ ] Save one Nearsite sign-in in TinyFish, then one look-only run to confirm the forms. The submit step itself is built.
+- [ ] Deploy the Slack approval card ([runbook](docs/GO-LIVE-RUNBOOK.md) S7).
 - [ ] Check each listing site once in a signed-in Chrome. Then decide on publishing the extension (owner's go-ahead).
 - [ ] Fill in past Last Contact Dates from Quo's history (report first, then apply).
 - [ ] Coverage badge: switch to `database_coverage()`.
