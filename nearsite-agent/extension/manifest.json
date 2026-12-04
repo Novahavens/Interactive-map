@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Nova Havens Messenger Bridge (unpublished)",
-  "version": "0.1.0",
-  "description": "Opens a listing's message box beside the map with the landlord message pre-filled. A person presses Send. Reads replies back to the map.",
+  "version": "0.2.0",
+  "description": "Fills a listing's message box with the landlord message from the map. Presses Send only when its own Send all setting is on.",
   "permissions": [
     "storage",
     "windows",
@@ -16,6 +16,10 @@
   ],
   "background": {
     "service_worker": "background.js"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
   },
   "externally_connectable": {
     "matches": [
