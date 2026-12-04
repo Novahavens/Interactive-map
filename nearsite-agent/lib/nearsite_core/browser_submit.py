@@ -719,7 +719,7 @@ def rebuild(phase: str, inputs: dict, cfg: dict) -> dict:
         raise SpecError(f"No run could be built for this home ({type(e).__name__}: {_clean(e)[:200]}).")
 
 
-def recheck(inputs: dict, cfg: dict, env=None, seconds: float = 4.0) -> list[str]:
+def recheck(inputs: dict, cfg: dict, env=None, seconds: float = 4.0, after: float | None = None) -> list[str]:
     """May this run go to Nearsite right now? The reasons why not, in plain words; empty when it may.
 
     Run by `ns.py` before it issues anything live, and run again by the live gate at the moment
@@ -730,6 +730,8 @@ def recheck(inputs: dict, cfg: dict, env=None, seconds: float = 4.0) -> list[str
       - the approvals are read from the approvals table now (approvals.read), never from a file,
         a record or a ticket; a table that cannot be read in `seconds` is a refusal;
       - the checker runs again on the claim and home.
+    With `after` (the moment this same run last went through, from the gate's audit log), only an
+    approval pressed later than that counts: the earlier one is spent.
     """
     if not _inputs_ok(inputs):
         return ["The run does not say which claim and home it was issued for. Issue it again."]
@@ -743,7 +745,7 @@ def recheck(inputs: dict, cfg: dict, env=None, seconds: float = 4.0) -> list[str
         if blockers:
             return blockers  # nothing to read the table for
         try:
-            approvals = A.read(batch_id, cfg, env, seconds)
+            approvals = A.read(batch_id, cfg, env, seconds, after)
         except Exception as e:
             return [f"The approvals could not be read from the approvals table ({type(e).__name__}), so nothing goes to Nearsite."]
         quote = pricing.quote(claim, home, cfg).to_dict()
