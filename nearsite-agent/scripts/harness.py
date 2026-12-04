@@ -7,6 +7,10 @@
                  a local run turns a claim's search on with {"type": "search_switch", "claim": "90003", "on": true, "by": "Name"}
     harness.py --store DIR explain --claim 90003
     harness.py --store DIR work [--status queued]
+    harness.py --store DIR comms [--claim 90003]   the comms log: what was said and done, oldest first
+    harness.py --store DIR assignments             who works each claim
+    harness.py --store DIR inbox --event rows.json  applies inbox rows (a list, as the map writes them); a refused
+                 row is printed with its error and changes nothing
     harness.py graph [--mermaid home|claim] [--validate]
     harness.py simulate --store DIR              full walk on fixtures, simulated results, nothing sent
 
@@ -45,42 +49,50 @@ def simulate(store_dir: Path, now: datetime) -> dict:
         log.append({"step": name, "summary": H.summary(st.load())["claims"]["90003"]})
         return r
 
-    step("claim arrives", lambda: H.ingest(st, {"type": "claim_new", "claim_record": rec}, t(0)))
+    def ingest(event, when):
+        # The live lock is off for this walk whatever the machine says: a simulated result is never logged as sent.
+        return H.ingest(st, event, when, cfg, {})
+
+    step("claim arrives", lambda: ingest({"type": "claim_new", "claim_record": rec}, t(0)))
+    step("a searcher is named for the claim", lambda: ingest({"type": "searcher", "claim": "90003", "searcher": "Example Searcher",
+                                                                  "by": "Example Lead"}, t(0)))
     step("tick (waiting: nobody has turned on Search furnished homes)", lambda: H.tick(st, cfg, t(1)))
-    step("person turns on Search furnished homes in the map", lambda: H.ingest(st, {"type": "search_switch", "claim": "90003", "on": True, "by": "searcher",
+    step("person turns on Search furnished homes in the map", lambda: ingest({"type": "search_switch", "claim": "90003", "on": True, "by": "searcher",
                                                                                  "at": H._iso(t(1))}, t(1)))
     step("tick", lambda: H.tick(st, cfg, t(1)))
     sl = scoring.shortlist(claim, claim["internal_homes"], [], cfg)
     by = {h["home_id"]: h for h in claim["internal_homes"]}
     scored = [{**by[s.home_id], "home_key": s.home_id, "score": s.score, "blockers": s.blockers} for s in sl["homes"]]
-    step("sourcing agent reports homes", lambda: H.ingest(st, {"type": "homes_scored", "claim": "90003", "homes": scored}, t(2)))
+    step("sourcing agent reports homes", lambda: ingest({"type": "homes_scored", "claim": "90003", "homes": scored}, t(2)))
     step("tick", lambda: H.tick(st, cfg, t(3)))
     target = "9900000140"
     other = next(s["home_key"] for s in scored if s["home_key"] != target and not s["blockers"])
-    step("person ticks one home", lambda: H.ingest(st, {"type": "human_pick", "claim": "90003", "home": target, "decision": "accept", "by": "searcher"}, t(4)))
-    step("person Xs another", lambda: H.ingest(st, {"type": "human_pick", "claim": "90003", "home": other, "decision": "decline", "by": "searcher"}, t(4)))
+    step("person ticks one home", lambda: ingest({"type": "human_pick", "claim": "90003", "home": target, "decision": "accept", "by": "searcher"}, t(4)))
+    step("person Xs another", lambda: ingest({"type": "human_pick", "claim": "90003", "home": other, "decision": "decline", "by": "searcher"}, t(4)))
     # the property record gives the landlord's contact (synthetic)
     s = st.load(); s["claims"]["90003"]["homes"][target]["home"]["landlord_phone"] = "+15550100000"; st.save(s)
     step("tick (outreach held: switch off)", lambda: H.tick(st, cfg, t(5)))
-    step("SIMULATED: outreach agent sent the first text", lambda: H.ingest(st, {"type": "outreach_sent", "claim": "90003", "home": target, "channel": "sona_text", "at": H._iso(t(6))}, t(6)))
+    step("SIMULATED: outreach agent sent the first text", lambda: ingest({"type": "outreach_sent", "claim": "90003", "home": target, "channel": "sona_text", "at": H._iso(t(6))}, t(6)))
     step("tick", lambda: H.tick(st, cfg, t(7)))
     v = fx["verified"]["90003:" + target]
-    step("SIMULATED: landlord replies", lambda: H.ingest(st, {"type": "landlord_reply", "claim": "90003", "home": target, "available": True,
+    step("SIMULATED: landlord replies", lambda: ingest({"type": "landlord_reply", "claim": "90003", "home": target, "available": True,
                                                                "landlord_name": v["landlord_name"], "address": v["address"],
                                                                "landlord_phone": v["landlord_phone"], "call_consent": True, "at": H._iso(t(60))}, t(60)))
     step("tick (call held: switch off)", lambda: H.tick(st, cfg, t(61)))
     answers = {k: v[k] for k in v if not k.startswith("_") and k not in ("landlord_phone", "call_consent")}
-    step("SIMULATED: verification call done", lambda: H.ingest(st, {"type": "call_result", "claim": "90003", "home": target, "answers": answers, "verified": True}, t(90)))
+    step("SIMULATED: verification call done", lambda: ingest({"type": "call_result", "claim": "90003", "home": target, "answers": answers, "verified": True}, t(90)))
     step("tick", lambda: H.tick(st, cfg, t(91)))
-    step("person presses Submit", lambda: H.ingest(st, {"type": "submit_pressed", "claim": "90003", "by": "searcher"}, t(100)))
+    step("person presses Submit", lambda: ingest({"type": "submit_pressed", "claim": "90003", "by": "searcher"}, t(100)))
     step("tick (waiting for approvals)", lambda: H.tick(st, cfg, t(101)))
     approved = {p: "approved" for p in A.required(cfg)}
-    step("SIMULATED: the configured approvers approve", lambda: H.ingest(st, {"type": "approvals", "claim": "90003", "batch_id": "sim-1",
+    step("SIMULATED: the configured approvers approve", lambda: ingest({"type": "approvals", "claim": "90003", "batch_id": "sim-1",
                                                                                "approvals": approved}, t(110)))
     step("tick (submit held: switch off)", lambda: H.tick(st, cfg, t(111)))
-    step("SIMULATED: Nearsite agent submitted", lambda: H.ingest(st, {"type": "submitted", "claim": "90003", "homes": [target]}, t(120)))
+    step("SIMULATED: Nearsite agent submitted", lambda: ingest({"type": "submitted", "claim": "90003", "homes": [target]}, t(120)))
     step("tick", lambda: H.tick(st, cfg, t(121)))
-    return {"steps": log, "explain": H.explain(st, "90003"), "work": [w for w in st.load()["work"].values()]}
+    # The comms log of the walk. Every live switch is off, so each text, call and submit reads "held", never "sent".
+    return {"steps": log, "explain": H.explain(st, "90003"), "work": [w for w in st.load()["work"].values()],
+            "comms": st.comms("90003"), "assignments": st.assignments()}
 
 
 def main() -> int:
@@ -119,6 +131,14 @@ def main() -> int:
         out = H.explain(st, a.claim)
     elif a.cmd == "work":
         out = [w for w in st.load()["work"].values() if not a.status or w["status"] == a.status]
+    elif a.cmd == "comms":
+        out = st.comms(a.claim)
+    elif a.cmd == "assignments":
+        out = st.assignments()
+    elif a.cmd == "inbox":
+        rows = json.load(sys.stdin) if a.event in (None, "-") else json.loads(Path(a.event).read_text())
+        marks: dict = {}
+        out = {**H.consume_inbox(st, rows, lambda i, e: marks.__setitem__(i, e), now), "errors": {k: v for k, v in marks.items() if v}}
     elif a.cmd == "simulate":
         out = simulate(Path(a.store), datetime.fromisoformat(a.now) if a.now else datetime(2026, 11, 26, 18, tzinfo=timezone.utc))
     else:
