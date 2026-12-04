@@ -16,6 +16,7 @@ run "live switches all off" python3 -c "import json,sys;c=json.load(open('$ROOT/
 run "python: engine, checker, gate" python3 -m pytest -q -p no:cacheprovider "$ROOT/tests"
 run "node: Slack approval handler" node --test "$ROOT/handlers/slack-approvals/logic.test.mjs"
 run "node: messenger extension" env JSDOM_DIR="$DEPS" node --test "$ROOT/extension/content.test.cjs"
+run "node: the extension's Send all batch" env JSDOM_DIR="$DEPS" node --test "$ROOT/extension/background.test.cjs"
 run "node: database migration on in-memory Postgres" env PGLITE_DIR="$DEPS" node --test "$ROOT/tests/db/migration.test.mjs"
 run "node: the map's search switch migration on in-memory Postgres" env PGLITE_DIR="$DEPS" node --test "$ROOT/tests/db/search_switch.test.mjs"
 run "dry run on the fixtures" python3 "$ROOT/scripts/dry_run.py" --out "$OUT"

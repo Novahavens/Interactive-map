@@ -56,7 +56,8 @@ export function toAgentState(data: unknown): AgentState {
 export function homeActions(status: string | null | undefined): { pick: boolean; message: boolean; sendBack: boolean } {
   return {
     pick: status === "suggested",
-    message: status === "accepted" || status === "messaged",
+    // "site_message" is how the agent shows an accepted home that has no number yet and a listing page: same as accepted here.
+    message: status === "accepted" || status === "site_message" || status === "messaged",
     sendBack: status === "needs_person",
   };
 }

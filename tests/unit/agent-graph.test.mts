@@ -66,6 +66,8 @@ test("toAgentState: a refusal or an unknown claim reads as not running", () => {
 test("homeActions: tick or X only when suggested; message once accepted; hand back when it needs a person", () => {
   assert.deepEqual(homeActions("suggested"), { pick: true, message: false, sendBack: false });
   assert.deepEqual(homeActions("accepted"), { pick: false, message: true, sendBack: false });
+  assert.deepEqual(homeActions("site_message"), { pick: false, message: true, sendBack: false });
+  assert.deepEqual(homeActions("messaged"), { pick: false, message: true, sendBack: false });
   assert.deepEqual(homeActions("needs_person"), { pick: false, message: false, sendBack: true });
   assert.deepEqual(homeActions("verified"), { pick: false, message: false, sendBack: false });
   assert.deepEqual(homeActions(undefined), { pick: false, message: false, sendBack: false });
