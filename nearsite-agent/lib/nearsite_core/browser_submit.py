@@ -4,15 +4,22 @@ Nearsite gives us no API, so homes and proposals are entered by an automated bro
 signed in through a saved profile. Such a browser runs a whole task from one written
 instruction. The live gate (hooks/live_gate.py) sees one tool call, not each click inside the
 remote browser, so "do not press Save" inside an instruction is not a lock. The tool call
-itself is the lock:
+itself is the lock, and the gate proves each call for itself:
 
   1. Every instruction is built here, from the same payloads the checker and the approver saw
      (payloads.add_property, payloads.proposal). Nothing else may be sent to Nearsite.
-  2. `ns.py browser-spec` writes a signed record of the instruction's digest (tickets.issue_run),
-     marked with the config it was built and checked under.
-  3. The gate lets an automated-browser call reach Nearsite only when the digest of the call
-     has a signed record made under the gate's own config. A run that saves or submits also
-     needs the three live locks and a one-time ticket, and its record is single use.
+  2. A look: the gate builds the look again from its own config (look_candidates) and lets the
+     call through only when it is exactly that. No file is asked.
+  3. A run that saves or submits: `ns.py browser-spec` writes a record that says which claim,
+     home and approval batch the run was issued for. With the three live locks open, the gate
+     builds the instruction again from that claim and home (rebuild) and the call must be
+     exactly that; then it runs the checker again and reads the approval from the approvals
+     table itself (recheck). The approval must cover this home with the values it has now
+     (approvals.batch_problems). Only then are the record and a one-time ticket spent.
+
+No file on this machine is the authority: a record or a ticket can be written by any script, so
+neither is believed. They only make a run single use. What decides is this code, the config
+the gate loads itself, and the approvals table, which only the Slack button handler writes.
 
 A run spec is {phase, url, goal, output_schema, use_profile, profile_id, writes, digest} plus
 what we need afterwards (expected, press, ticket_action, claim_id, home_id). The five fields
@@ -27,7 +34,8 @@ Phases:
                 screen with the expected values and presses Submit only when
                 every one is equal                                              writes: submit
 
-Everything here is a pure function (no network, no writes) except `issue`.
+Everything here is a pure function (no network, no writes) except `issue`, which writes one
+record, and `recheck`, which reads the approvals table.
 """
 from __future__ import annotations
 
@@ -41,12 +49,15 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import approvals as A
+from . import checker
 from . import config as CFG
 from . import payloads as P
 from . import pricing
 from . import tickets as T
 
 PHASES = ("look", "add_property", "proposal")
+WRITE_PHASES = ("add_property", "proposal")
 WRITES = {"look": "none", "add_property": "save", "proposal": "submit"}
 TICKET_ACTION = T.RUN_PHASES  # look: None, add_property: nearsite_add_property, proposal: nearsite_submit
 PRESS = {"look": None, "add_property": "Save", "proposal": "Submit"}  # the one button a run may press to finish
@@ -55,6 +66,9 @@ PRESS = {"look": None, "add_property": "Save", "proposal": "Submit"}  # the one 
 SPEC_INPUT_KEYS = ("url", "goal", "output_schema", "use_profile", "profile_id")
 
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# A look names its request only by number: the gate reads the number back out of the call and builds the look again.
+_LOOK_REQUEST_ID = re.compile(r"[0-9]{1,20}")
+_LOOK_PAGE_IN_GOAL = re.compile(r'\[proposal_page\]:\s+"https://[^"\s]{1,200}/proposals/create/housing/([0-9]{1,20})"')
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
@@ -401,7 +415,7 @@ def call_problem(tool_input: dict) -> str | None:
 
     Only the spec's own five fields may carry meaning. Anything else must be a known run option
     with an allowed value, or left off: saved passwords, a webhook, agent memory or any field we
-    do not know would let a signed goal run with something we never signed.
+    do not know would let a goal we built run with something we never built.
     """
     for k, v in tool_input.items():
         if k in SPEC_INPUT_KEYS:
@@ -524,7 +538,30 @@ def look_spec(cfg: dict, claim: dict | None = None) -> dict:
     """A read-only look at Add property and, when a claim is given, the first screen of its proposal page."""
     base = _base_url(cfg)
     rid = _request_id(claim)
+    if rid and not _LOOK_REQUEST_ID.fullmatch(rid):
+        raise SpecError("A look can open a proposal page only for a request id made of digits. Run the look without the claim.")
     return _spec("look", base, {"proposal_page": _proposal_page(base, rid) if rid else None}, cfg, _claim_id(claim))
+
+
+def look_candidates(cfg: dict, tool_input: dict) -> list[dict]:
+    """Every look this config builds that the call could be: the plain one, and the one for the request the call names.
+
+    This is how the live gate knows a look: it builds the look again from its own config and
+    compares digests. The request id, if the call names one, is read out by a digits-only pattern
+    and goes back through look_spec, so nothing but that number comes from the call.
+    """
+    try:
+        out = [look_spec(cfg)]
+    except SpecError:
+        return []
+    goal = tool_input.get("goal") if isinstance(tool_input, dict) else None
+    ids = set(_LOOK_PAGE_IN_GOAL.findall(goal)) if isinstance(goal, str) else set()
+    if len(ids) == 1:
+        try:
+            out.append(look_spec(cfg, {"nearsite_claim_id": ids.pop()}))
+        except SpecError:
+            pass
+    return out
 
 
 def add_property_spec(home: dict, cfg: dict, claim: dict | None = None) -> dict:
@@ -649,22 +686,95 @@ def spec_problems(spec) -> list[str]:
     return [] if same else changed
 
 
-def issue(spec: dict, checker_passed: bool, live: bool, ttl_minutes: int, state_dir: Path | None = None,
-          cfg: dict | None = None) -> Path:
-    """Sign the record that lets this exact spec past the live gate. Called only by `ns.py browser-spec`.
+def run_inputs(claim: dict, home: dict, batch_id=None, batch_items=None) -> dict:
+    """What a run that saves or submits is issued for. It goes into the run's record, and the gate proves the run from it."""
+    return {"claim": claim, "home": home, "batch_id": batch_id, "batch_items": batch_items}
 
-    `cfg` is the config the spec was built and checked under. Its mark goes into the record, and the
-    gate opens only for a record whose mark equals its own config's; without `cfg` the record opens nothing.
+
+def _inputs_ok(inputs) -> bool:
+    return isinstance(inputs, dict) and isinstance(inputs.get("claim"), dict) and isinstance(inputs.get("home"), dict)
+
+
+def rebuild(phase: str, inputs: dict, cfg: dict) -> dict:
+    """The run spec for a run that saves or submits, built again from the claim and home it was issued for.
+
+    The live gate calls this with its own config and compares the digest with the call in front
+    of it: whatever a record or the agent says, the instruction that runs is the one this code
+    builds from that claim and that home. Raises SpecError when no spec can be built.
+    """
+    if phase not in WRITE_PHASES:
+        raise SpecError("Only a run that saves or submits is rebuilt from a claim and a home.")
+    if not _inputs_ok(inputs):
+        raise SpecError("The run does not say which claim and home it was issued for. Issue it again.")
+    claim, home = inputs["claim"], inputs["home"]
+    if claim.get("source", "nearsite") != "nearsite":
+        raise SpecError("This is not a Nearsite claim, so nothing is entered on Nearsite for it.")
+    try:
+        if phase == "add_property":
+            return add_property_spec(home, cfg, claim)
+        return proposal_spec(claim, home, pricing.quote(claim, home, cfg).to_dict(), cfg)
+    except SpecError:
+        raise
+    except Exception as e:  # a claim or home this code cannot read is not one it builds a run for
+        raise SpecError(f"No run could be built for this home ({type(e).__name__}: {_clean(e)[:200]}).")
+
+
+def recheck(inputs: dict, cfg: dict, env=None, seconds: float = 4.0) -> list[str]:
+    """May this run go to Nearsite right now? The reasons why not, in plain words; empty when it may.
+
+    Run by `ns.py` before it issues anything live, and run again by the live gate at the moment
+    of the call. Nothing is taken on trust:
+      - the approval batch must cover this claim and home with the values they have now
+        (approvals.batch_problems: the home's digest is on the batch's list, and the list hashes
+        to the batch id);
+      - the approvals are read from the approvals table now (approvals.read), never from a file,
+        a record or a ticket; a table that cannot be read in `seconds` is a refusal;
+      - the checker runs again on the claim and home.
+    """
+    if not _inputs_ok(inputs):
+        return ["The run does not say which claim and home it was issued for. Issue it again."]
+    claim, home = inputs["claim"], inputs["home"]
+    blockers = []
+    if CFG.browser_profile_is_placeholder(cfg):
+        blockers.append("Config nearsite.browser_profile_id is still the placeholder. Set the saved sign-in profile in the private overlay first.")
+    try:
+        batch_id, items = inputs.get("batch_id"), A.digests_of(inputs.get("batch_items"))
+        blockers += A.batch_problems(batch_id, items, claim, home, cfg)
+        if blockers:
+            return blockers  # nothing to read the table for
+        try:
+            approvals = A.read(batch_id, cfg, env, seconds)
+        except Exception as e:
+            return [f"The approvals could not be read from the approvals table ({type(e).__name__}), so nothing goes to Nearsite."]
+        quote = pricing.quote(claim, home, cfg).to_dict()
+        return checker.check_submit(claim, home, quote, {"approvals": approvals, "batch": {"id": batch_id, "items": items}}, cfg).blockers
+    except Exception as e:  # fail closed: a run that cannot be checked does not go
+        return blockers + [f"The run could not be checked ({type(e).__name__}), so nothing goes to Nearsite."]
+
+
+def issue(spec: dict, checker_passed: bool, live: bool, ttl_minutes: int, state_dir: Path | None = None,
+          cfg: dict | None = None, inputs: dict | None = None) -> Path:
+    """Write the record of one run that saves or submits. Called only by `ns.py browser-spec`.
+
+    `inputs` (run_inputs) is the claim, home and approval batch the run is for; the gate proves the
+    run from it later, so it must give exactly this spec under `cfg`. The record opens nothing by
+    itself: it lets the gate find what to prove, and makes the run single use. A look has no record.
     """
     problems = spec_problems(spec)
     if problems:
         raise SpecError(problems)
+    if spec["phase"] not in WRITE_PHASES:
+        raise SpecError("A look has no record: the live gate rebuilds a look itself.")
+    if not _inputs_ok(inputs):
+        raise SpecError("A run that saves or submits is issued for a claim and a home.")
     if cfg is not None:
         base, url = _base_url(cfg), str(spec.get("url") or "")
         if spec.get("profile_id") != CFG.browser_profile_id(cfg) or not (url == base or url.startswith(base + "/")):
             raise SpecError("The run spec was not built from this config. Issue it again.")
+        if rebuild(spec["phase"], inputs, cfg)["digest"] != spec["digest"]:
+            raise SpecError("The run spec is not what this claim and home give under this config. Issue it again.")
     return T.issue_run(spec["digest"], spec["phase"], spec.get("claim_id"), spec.get("home_id"), checker_passed,
-                       live, ttl_minutes, state_dir, None if cfg is None else CFG.fingerprint(cfg))
+                       live, ttl_minutes, state_dir, None if cfg is None else CFG.fingerprint(cfg), inputs)
 
 
 # ================================================================ checking what a run returned

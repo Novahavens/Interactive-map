@@ -1,4 +1,4 @@
-"""Gate tickets and run records: the only way a final submit gets past the live gate hook.
+"""Gate tickets and run records: what makes a final submit single use.
 
 A ticket is written after the checker passes AND (for Nearsite) every approver
 in config approvals.nearsite_required has approved. The hook consumes one
@@ -6,20 +6,30 @@ ticket per final submit click, automated-browser write run, or email send.
 No ticket, expired ticket, or a ticket for another action means the hook
 blocks the tool call.
 
-A run record says "this exact automated-browser instruction was issued by our
-own code" (lib/nearsite_core/browser_submit.py, through `ns.py browser-spec`).
-It holds the digest of the instruction, never the instruction itself. The hook
-lets an automated-browser run reach Nearsite only when the digest of the call
-has a record here. A record for a run that saves or submits is single use.
+A run record is written by `ns.py browser-spec` for an automated-browser run
+that saves or submits on Nearsite (lib/nearsite_core/browser_submit.py). It
+holds the digest of the instruction and what the run was issued for: the
+claim, the home and the approval batch. The hook finds it by the digest of
+the call, and spends it when the call is let through.
 
-Both are signed the same way and live in the agent's state folder, which the
-hook protects from the agent. The signature catches a file changed by hand; it
-is a guardrail, not a secret: the folder protection is what keeps the agent out.
+Neither is the authority. A file on this machine can be written by anything
+that runs on this machine, and the signature has no secret (none is possible:
+whatever ns.py can read, a script can read). So the live gate does not take a
+record's word for anything:
+  - a look has no record at all: the gate rebuilds the look itself;
+  - for a run that saves or submits, the gate rebuilds the instruction from the
+    claim and home in the record, re-runs the checker, and reads the approval
+    from the approvals table itself. A record made by hand opens nothing
+    unless the checker really passes and the approver really approved.
+What records and tickets do is make a run single use: each is spent once, and
+the marker of a spent one cannot be made twice. The signature catches a file
+damaged or edited by mistake; it is a guardrail, as is the folder protection
+in the hook.
 
-Both also say how they were made: whether approvals were read from the approvals
-table ("live") and under which config ("config", see config.fingerprint). One made
-from an approvals file while the switches were off, or under another config, never
-opens the gate; it has to be issued again.
+A ticket also says how it was made: whether approvals were read from the
+approvals table ("live") and under which config ("config", see
+config.fingerprint). One made from an approvals file while the switches were
+off, or under another config, is not taken.
 """
 from __future__ import annotations
 
@@ -35,7 +45,7 @@ ACTIONS = ("nearsite_submit", "nearsite_add_property", "email_send")
 
 # Automated-browser run records: <state folder>/run-specs/<digest>.json
 RUN_DIR_NAME = "run-specs"
-# phase -> the ticket action a run of that phase spends (None: the run only reads)
+# phase -> the ticket action a run of that phase spends (None: the run only reads, and has no record)
 RUN_PHASES = {"look": None, "add_property": "nearsite_add_property", "proposal": "nearsite_submit"}
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -159,13 +169,15 @@ def run_path(digest: str, state_dir: Path | None = None) -> Path:
 
 
 def find_run(digest: str, state_dir: Path | None = None) -> tuple[str, dict | None]:
-    """Look up the record for a digest. Returns (status, record).
+    """Look up the record of a run that saves or submits. Returns (status, record).
 
-    status: "none"    no record: this instruction was never issued
+    status: "none"    no record for this digest (a look never has one, and a record that says "look" is not one)
             "bad"     the file is damaged or was changed by hand
-            "used"    a save or submit run that was already let through once
+            "used"    already let through once
             "expired" too old
-            "ok"      signed, in date and (for a write phase) unused
+            "ok"      readable, in date and unused
+
+    "ok" says the file is whole, nothing more: the live gate still rebuilds and re-checks the run itself.
     """
     try:
         p = run_path(digest, state_dir)
@@ -181,6 +193,8 @@ def find_run(digest: str, state_dir: Path | None = None) -> tuple[str, dict | No
         return "bad", None
     if d.get("kind") != "run_spec" or d.get("digest") != digest or d.get("phase") not in RUN_PHASES:
         return "bad", None
+    if RUN_PHASES[d["phase"]] is None:
+        return "none", None
     if d.get("action") != RUN_PHASES[d["phase"]]:
         return "bad", None
     if d.get("used") or _marker(p).exists():
@@ -191,36 +205,38 @@ def find_run(digest: str, state_dir: Path | None = None) -> tuple[str, dict | No
 
 
 def issue_run(digest: str, phase: str, claim_id: str | None, home_id: str | None, checker_passed: bool,
-              live: bool, ttl_minutes: int, state_dir: Path | None = None, config_mark: str | None = None) -> Path:
-    """Write the signed record for one issued run spec.
+              live: bool, ttl_minutes: int, state_dir: Path | None = None, config_mark: str | None = None,
+              inputs: dict | None = None) -> Path:
+    """Write the record for one issued run that saves or submits. A look has no record.
 
-    A run that saves or submits needs the checker to have passed, and can be issued only once:
-    after the gate has let it through, the same instruction is refused until a person has looked
-    at Nearsite and removed the used record by hand. That is what stops a retry from submitting twice.
-    `live` records whether the checker read approvals from the approvals table (true) or from a
-    file (false, switches off); the gate lets a write run through only on a record issued live.
-    `config_mark` is config.fingerprint() of the config the spec was built and checked under; the
-    gate lets a run through only when it equals the mark of the gate's own config.
+    `inputs` is what the run was issued for: {"claim", "home", "batch_id", "batch_items"}. The live
+    gate rebuilds the instruction from it and re-checks it, so a record without it opens nothing.
+    A run can be issued only once: after the gate has let it through, the same instruction is
+    refused until a person has looked at Nearsite and removed the used record by hand. That is
+    what stops a retry from submitting twice.
+    `live` and `config_mark` say how the record was made (approvals read from the table or from a
+    file, and under which config). They are kept for the audit trail; the gate decides nothing by them.
     """
     if phase not in RUN_PHASES:
         raise ValueError(f"unknown phase {phase}")
+    if RUN_PHASES[phase] is None:
+        raise ValueError("a look has no record: the live gate rebuilds a look itself")
     p = run_path(digest, state_dir)
-    writes = RUN_PHASES[phase] is not None
-    if writes:
-        if not checker_passed:
-            raise PermissionError("checker did not pass; no run spec")
-        if not claim_id or not home_id:
-            raise ValueError("a run that saves or submits needs its claim and its home")
-        if _marker(p).exists() or find_run(digest, state_dir)[0] == "used":
-            raise PermissionError("this exact run was already let through once; a person must check Nearsite before it can run again")
+    if not checker_passed:
+        raise PermissionError("checker did not pass; no run spec")
+    if not claim_id or not home_id:
+        raise ValueError("a run that saves or submits needs its claim and its home")
+    if _marker(p).exists() or find_run(digest, state_dir)[0] == "used":
+        raise PermissionError("this exact run was already let through once; a person must check Nearsite before it can run again")
     now = time.time()
     d = {
         "kind": "run_spec",
         "digest": digest,
         "phase": phase,
         "action": RUN_PHASES[phase],
-        "claim_id": None if claim_id is None else str(claim_id),
-        "home_id": None if home_id is None else str(home_id),
+        "claim_id": str(claim_id),
+        "home_id": str(home_id),
+        "inputs": json.loads(json.dumps(inputs, default=str)) if isinstance(inputs, dict) else None,
         "live": bool(live),
         "config": None if config_mark is None else str(config_mark),
         "issued_at": now,
@@ -230,6 +246,10 @@ def issue_run(digest: str, phase: str, claim_id: str | None, home_id: str | None
     d["sig"] = _sig(d)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(d, indent=1))
+    try:
+        os.chmod(p, 0o600)  # the record holds the claim and the home: for this user only
+    except OSError:
+        pass
     return p
 
 

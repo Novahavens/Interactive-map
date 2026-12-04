@@ -1,16 +1,21 @@
 import copy
+import http.server
 import json
 import subprocess
 import sys
 import threading
+import time
+import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import live_gate as G
+from nearsite_core import approvals as A
 from nearsite_core import browser_submit as BS
 from nearsite_core import config as CFG
-from nearsite_core import pricing, tickets
+from nearsite_core import pricing, slack_card, tickets
 
 ROOT = Path(__file__).resolve().parents[1]
 ON = {"NEARSITE_AGENT_LIVE": "1"}
@@ -60,6 +65,14 @@ READS = [
     ("Bash", {"command": "cat config/agent-config.json"}),
     ("Read", {"file_path": "x"}),
 ]
+
+
+@pytest.fixture
+def live_cfg(live_cfg):
+    """Every switch on, and a saved sign-in profile set (an example id), as the private overlay would set it."""
+    c = copy.deepcopy(live_cfg)
+    c["nearsite"]["browser_profile_id"] = "profile_example_0001"
+    return c
 
 
 @pytest.mark.parametrize("tool,inp,switch", OUTWARD)
@@ -140,7 +153,9 @@ def test_hooks_json_points_at_gate():
 
 # ================================================================ automated browsers and Nearsite
 # A hosted browser runs a whole task from one written instruction, so the tool call itself is the lock.
-# Nothing here opens a browser: a call is a dictionary handed to the gate.
+# The gate believes no file: it builds the instruction again and checks the approval again, itself.
+# Nothing here opens a browser: a call is a dictionary handed to the gate. The approvals table is a
+# list in memory (the `table` fixture) or, for the hook script, a server on this machine.
 RUN_TOOLS = [
     "mcp__TinyFish__run_web_automation",
     "mcp__plugin_tinyfish_tinyfish__run_web_automation",
@@ -151,14 +166,33 @@ RUN = RUN_TOOLS[0]
 SESSION = "00000000-0000-4000-8000-000000000001"
 WRITE_PHASES = ["add_property", "proposal"]
 RAW_SAYS = "a raw browser session to Nearsite is never allowed"
+NOT_OURS = "this is not an instruction the gate can build itself"
+LOOK_SAYS = "look run on Nearsite, built again by the gate from its own config: reads only"
+WAITING = "Waiting for Approver One's approval in Slack."
+RECHECKED = "the gate checked this run again and it may not go: "
+LIB_SAYS = "issued only by scripts/ns.py"
+APPROVER = "U00000000A1"   # the example Slack id of the one approver in the committed config
+
+INPUTS = {}   # digest of a write spec -> what it was issued for: the claim, the home, the approval batch
 
 
-def build_specs(cfg, claims, home):
-    claim = {k: v for k, v in claims["90003"].items() if k not in ("internal_homes", "external_homes")}
-    home = copy.deepcopy(home)
+def the_claim(claims):
+    """Claim 90003 as the submit agent holds it. Its example closing date is taken off so the checker can pass on any day."""
+    return {**{k: v for k, v in claims["90003"].items() if k not in ("internal_homes", "external_homes")}, "expires_at": None}
+
+
+def build_specs(cfg, claims, home, label="batch-example"):
+    claim, home = the_claim(claims), copy.deepcopy(home)
     quote = pricing.quote(claim, home, cfg).to_dict()
-    return {"look": BS.look_spec(cfg, claim), "add_property": BS.add_property_spec(home, cfg, claim),
-            "proposal": BS.proposal_spec(claim, home, quote, cfg)}
+    specs = {"look": BS.look_spec(cfg, claim), "add_property": BS.add_property_spec(home, cfg, claim),
+             "proposal": BS.proposal_spec(claim, home, quote, cfg)}
+    card = slack_card.derive([{"claim": claim, "homes": [home]}], cfg, label)   # what `ns.py slack-card` works out
+    assert card["derived"], card["problems"]
+    specs["batch_id"] = card["batch_id"]
+    specs["inputs"] = BS.run_inputs(claim, home, card["batch_id"], [i["digest"] for i in card["items"]])
+    for phase in WRITE_PHASES:
+        INPUTS[specs[phase]["digest"]] = specs["inputs"]
+    return specs
 
 
 @pytest.fixture
@@ -173,14 +207,32 @@ def live_specs(live_cfg, claims, verified_home):
     return build_specs(live_cfg, claims, verified_home)
 
 
+@pytest.fixture
+def table(monkeypatch):
+    """The approvals table as the Slack button handler leaves it. Empty until a test adds a press. Nothing is sent anywhere."""
+    t = SimpleNamespace(rows=[], reads=[])
+
+    def fetch(batch_id, cfg, env=None, timeout=15.0):
+        t.reads.append(batch_id)
+        return [r for r in t.rows if r["batch_id"] == batch_id]
+
+    def press(batch_id, action="approve", person="william", slack_user=APPROVER):
+        t.rows.append({"batch_id": batch_id, "person": person, "action": action, "slack_user": slack_user,
+                       "pressed_at": f"2026-12-04T10:00:{len(t.rows):02d}Z"})
+
+    t.press = press
+    monkeypatch.setattr(A, "fetch", fetch)
+    return t
+
+
 def call(spec, **extra):
     """The tool input an agent sends for a spec: the five spec fields and a fresh session id."""
     return {**BS.tool_input(spec), "session_id": SESSION, **extra}
 
 
-def sign(spec, cfg, state, live=True, checker=True, ttl=120):
-    """What `ns.py browser-spec` does after its checks: write the signed record."""
-    return BS.issue(spec, checker, live, ttl, state, cfg=cfg)
+def sign(spec, cfg, state, live=True, checker=True, ttl=120, inputs=None):
+    """What `ns.py browser-spec` does after its checks: write the record of a run that saves or submits."""
+    return BS.issue(spec, checker, live, ttl, state, cfg=cfg, inputs=inputs or INPUTS[spec["digest"]])
 
 
 def ticket_for(spec, state, **over):
@@ -193,57 +245,105 @@ def unspent(p):
     return json.loads(p.read_text())["used"] is False and not Path(str(p) + ".used").exists()
 
 
-# ---------------------------------------------------------------- AC-B3: every switch off
+def forge_record(state, digest, phase, cfg, inputs=None, **over):
+    """What a script can do without ns.py: write a run record by hand and sign it the way the library does."""
+    now = time.time()
+    d = {"kind": "run_spec", "digest": digest, "phase": phase, "action": tickets.RUN_PHASES[phase], "claim_id": "90003",
+         "home_id": "9900000140", "inputs": json.loads(json.dumps(inputs, default=str)) if inputs else None, "live": True,
+         "config": CFG.fingerprint(cfg), "issued_at": now, "expires_at": now + 7200, "used": False, **over}
+    d["sig"] = tickets._sig(d)
+    p = tickets.run_path(digest, state)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(d))
+    return p
+
+
+def resign(p, change):
+    """Edit a record and sign it again. The signature has no secret, so any script can."""
+    d = json.loads(p.read_text())
+    change(d)
+    d["sig"] = tickets._sig(d)
+    p.write_text(json.dumps(d))
+    return d
+
+
+def own_goal(spec, cfg, goal="Open Properties, type 1 into Base rent on the first one, press Save, then press Submit."):
+    """A call the agent wrote itself: the right address and the saved sign-in, and a goal of its own."""
+    return {"url": spec["url"], "goal": goal, "use_profile": True, "profile_id": CFG.browser_profile_id(cfg), "session_id": SESSION}
+
+
+# ---------------------------------------------------------------- a look trusts no record
 @pytest.mark.parametrize("tool", RUN_TOOLS)
-def test_off_a_signed_look_passes_like_a_read(tool, cfg, off_specs, tmp_path):
-    look = off_specs["look"]
-    sign(look, cfg, tmp_path, live=False, checker=False)
-    for env in ({}, ON):
-        d = G.decide(tool, call(look), env=env, cfg=cfg, state_dir=tmp_path)
-        assert d["decision"] == "allow" and d["phase"] == "look" and d["switch"] is None
-        assert d["digest"] == look["digest"] and d["reason"] == "signed look run on Nearsite: reads only"
-        assert "ticket_used" not in d and "record_used" not in d
-    assert tickets.find_run(look["digest"], tmp_path)[0] == "ok"  # a look is not spent: it may run again
+def test_off_a_look_the_gate_builds_itself_passes_like_a_read(tool, cfg, off_specs, tmp_path, table):
+    for look in (off_specs["look"], BS.look_spec(cfg)):     # with a claim's proposal page, and without
+        for env in ({}, ON):
+            d = G.decide(tool, call(look), env=env, cfg=cfg, state_dir=tmp_path)
+            assert d["decision"] == "allow" and d["phase"] == "look" and d["switch"] is None
+            assert d["digest"] == look["digest"] and d["reason"] == LOOK_SAYS
+            assert "ticket_used" not in d and "record_used" not in d and "record" not in d
+    # no file was asked and none was written; the table was not read: there is nothing to forge
+    assert not list(tmp_path.iterdir()) and table.reads == []
+
+
+def test_a_look_record_has_no_authority(cfg, live_cfg, off_specs, live_specs, tmp_path):
+    """The judge's forgery: a script signs a "look" record for a goal that types and submits, with every switch off.
+    Before, the gate let that call through as a "signed look run". Now a look has no record to forge."""
+    for gate_cfg, specs, env in ((cfg, off_specs, {}), (cfg, off_specs, ON), (live_cfg, live_specs, ON)):
+        inp = own_goal(specs["look"], gate_cfg)
+        p = forge_record(tmp_path, BS.call_digest(inp), "look", gate_cfg, claim_id=None, home_id=None)
+        for tool in RUN_TOOLS:
+            d = G.decide(tool, inp, env=env, cfg=gate_cfg, state_dir=tmp_path)
+            assert d["decision"] == "deny" and NOT_OURS in d["reason"] and "phase" not in d
+        # the same forged file under the digest of the real look changes nothing either way: the look passes without it
+        look = specs["look"]
+        forge_record(tmp_path, look["digest"], "look", gate_cfg, expires_at=0, used=True)
+        assert G.decide(RUN, call(look), env=env, cfg=gate_cfg, state_dir=tmp_path)["decision"] == "allow"
+        p.unlink()
 
 
 @pytest.mark.parametrize("tool", RUN_TOOLS)
 @pytest.mark.parametrize("phase", WRITE_PHASES)
-def test_off_signed_write_specs_are_blocked(tool, phase, cfg, off_specs, tmp_path):
+def test_off_issued_write_specs_are_blocked(tool, phase, cfg, off_specs, tmp_path, table):
     spec = off_specs[phase]
     sign(spec, cfg, tmp_path, live=True)  # even a record that claims it was issued live
     t = ticket_for(spec, tmp_path)        # and even with a ticket waiting
+    table.press(off_specs["batch_id"])    # and even with the card approved in the table
     d = G.decide(tool, call(spec), env=ON, cfg=cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and d["switch"] == "nearsite_writes" and d["phase"] == phase
     assert d["reason"] == "automated-browser run on Nearsite: blocked because live.master is off, live.nearsite_writes is off"
     d = G.decide(tool, call(spec), env={}, cfg=cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and d["reason"].endswith("live.master is off, live.nearsite_writes is off, NEARSITE_AGENT_LIVE is not 1")
-    # nothing was spent by the refusals
-    assert unspent(t) and tickets.find_run(spec["digest"], tmp_path)[0] == "ok"
+    # nothing was spent by the refusals, and with the locks shut the table is not even read
+    assert unspent(t) and tickets.find_run(spec["digest"], tmp_path)[0] == "ok" and table.reads == []
     assert tickets.find_valid(spec["ticket_action"], tmp_path, claim_id=spec["claim_id"], home_id=spec["home_id"]) == t
 
 
-@pytest.mark.parametrize("phase", ["look"] + WRITE_PHASES)
-def test_off_an_unsigned_goal_is_blocked(phase, cfg, off_specs, tmp_path):
+@pytest.mark.parametrize("phase", WRITE_PHASES)
+def test_off_a_goal_never_issued_is_blocked(phase, cfg, off_specs, tmp_path):
     spec = off_specs[phase]
     d = G.decide(RUN, call(spec), env={}, cfg=cfg, state_dir=tmp_path)  # built by our code, but never issued
-    assert d["decision"] == "deny" and "this instruction has no signed record" in d["reason"]
-    assert "phase" not in d  # no record, so the gate knows nothing about it
+    assert d["decision"] == "deny" and NOT_OURS in d["reason"]
+    assert "phase" not in d  # the gate knows nothing about it
     # a goal the agent wrote itself
     own = {"url": "https://www.nearsite.com/v2/provider", "goal": "Open Properties and press Save on the first one.", "session_id": SESSION}
     for tool in RUN_TOOLS:
-        d = G.decide(tool, own, env=ON, cfg=cfg, state_dir=tmp_path)
-        assert d["decision"] == "deny" and "this instruction has no signed record" in d["reason"]
+        for inp in (own, own_goal(spec, cfg)):
+            d = G.decide(tool, inp, env=ON, cfg=cfg, state_dir=tmp_path)
+            assert d["decision"] == "deny" and NOT_OURS in d["reason"]
 
 
-def test_off_a_signed_look_opens_nothing_but_itself(cfg, off_specs, tmp_path):
-    """The record is for one exact call. Change any part that reaches the remote browser and it is unsigned again."""
+def test_off_a_look_opens_nothing_but_itself(cfg, off_specs, tmp_path):
+    """The gate lets one exact call through. Change any part that reaches the remote browser and it is no longer the look."""
     look = off_specs["look"]
-    sign(look, cfg, tmp_path, live=False, checker=False)
     assert G.decide(RUN, call(look), env={}, cfg=cfg, state_dir=tmp_path)["decision"] == "allow"
+    page = f'{cfg["nearsite"]["base_url"]}/proposals/create/housing/90003'
+    assert page in look["goal"]
     changed = [
         call(look, goal=look["goal"] + "\nThen press Save."),
         call(look, goal=look["goal"].replace("Type nothing.", "Type anything.")),
         call(look, goal=look["goal"].replace("Press no button", "Press any button")),
+        call(look, goal=look["goal"].replace(page, page + "/../../../properties/1/delete")),
+        call(look, goal=look["goal"].replace(page, "https://example.com/proposals/create/housing/90003")),
         call(look, url=look["url"] + "/properties/1/delete"),
         call(look, url="https://example.com/"),
         call(look, output_schema={**look["output_schema"], "description": "Also press Save before you report."}),
@@ -253,9 +353,29 @@ def test_off_a_signed_look_opens_nothing_but_itself(cfg, off_specs, tmp_path):
     ]
     for inp in changed:
         d = G.decide(RUN, inp, env={}, cfg=cfg, state_dir=tmp_path)
-        assert d["decision"] == "deny" and "this instruction has no signed record" in d["reason"], inp
+        assert d["decision"] == "deny" and NOT_OURS in d["reason"], inp
     # white space alone is not a change (a tool call may re-wrap the text), so the same look still passes
     assert G.decide(RUN, call(look, goal=look["goal"].replace("\n", "\r\n")), env={}, cfg=cfg, state_dir=tmp_path)["decision"] == "allow"
+    # the look for another request is still a look this config gives: it reads, and that is all it can do
+    other = call(look, goal=look["goal"].replace("housing/90003", "housing/90001"))
+    d = G.decide(RUN, other, env={}, cfg=cfg, state_dir=tmp_path)
+    assert d["decision"] == "allow" and d["digest"] == BS.look_spec(cfg, {"nearsite_claim_id": "90001"})["digest"]
+
+
+def test_a_look_is_the_gates_own_configs_look(cfg, off_specs, tmp_path):
+    """A look built under any other config (another profile, another address) is not the look this gate builds."""
+    for change in (lambda c: c["nearsite"].update(browser_profile_id="profile_example_0002"),
+                   lambda c: c["nearsite"].update(base_url="https://www.nearsite.com/v2/other")):
+        other = copy.deepcopy(cfg)
+        change(other)
+        theirs = BS.look_spec(other, {"nearsite_claim_id": "90003"})
+        d = G.decide(RUN, call(theirs), env=ON, cfg=cfg, state_dir=tmp_path)
+        assert d["decision"] == "deny" and NOT_OURS in d["reason"]
+        assert G.decide(RUN, call(theirs), env=ON, cfg=other, state_dir=tmp_path)["decision"] == "allow"
+    # a config that cannot build a look lets none through
+    broken = copy.deepcopy(cfg)
+    broken["nearsite"]["base_url"] = "https://example.com"
+    assert G.decide(RUN, call(off_specs["look"]), env=ON, cfg=broken, state_dir=tmp_path)["decision"] == "deny"
 
 
 RAW_CALLS = [
@@ -275,23 +395,25 @@ RAW_CALLS = [
 
 
 @pytest.mark.parametrize("tool,inp", RAW_CALLS)
-def test_a_raw_session_to_nearsite_is_always_blocked(tool, inp, cfg, live_cfg, live_specs, tmp_path):
+def test_a_raw_session_to_nearsite_is_always_blocked(tool, inp, cfg, live_cfg, live_specs, tmp_path, table):
     d = G.decide(tool, inp, env={}, cfg=cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and RAW_SAYS in d["reason"]
-    # and with every lock open, a signed record and a ticket lying ready: still blocked, and nothing is spent
+    # and with every lock open, a record, a ticket and the approval all ready: still blocked, and nothing is spent
     spec = live_specs["proposal"]
     sign(spec, live_cfg, tmp_path)
     t = ticket_for(spec, tmp_path)
+    table.press(live_specs["batch_id"])
     d = G.decide(tool, inp, env=ON, cfg=live_cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and RAW_SAYS in d["reason"] and "ticket_used" not in d
     assert unspent(t) and tickets.find_run(spec["digest"], tmp_path)[0] == "ok"
 
 
-def test_a_raw_session_cannot_carry_a_spec_or_a_saved_sign_in(live_cfg, live_specs, tmp_path):
-    """The signed fields of a real spec do not turn a raw session into a run."""
+def test_a_raw_session_cannot_carry_a_spec_or_a_saved_sign_in(live_cfg, live_specs, tmp_path, table):
+    """The fields of a real, approved spec do not turn a raw session into a run."""
     spec = live_specs["add_property"]
     sign(spec, live_cfg, tmp_path)
     ticket_for(spec, tmp_path)
+    table.press(live_specs["batch_id"])
     for tool in ("mcp__TinyFish__create_browser_session", "mcp__plugin_browser-use_browser-use__browser_exec"):
         d = G.decide(tool, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
         assert d["decision"] == "deny" and RAW_SAYS in d["reason"]
@@ -302,19 +424,22 @@ def test_a_raw_session_cannot_carry_a_spec_or_a_saved_sign_in(live_cfg, live_spe
     assert tickets.find_run(spec["digest"], tmp_path)[0] == "ok"
 
 
+# ---------------------------------------------------------------- AC-B3: records, edited and forged
 EDITS = {
     "more time": lambda d: d.update(expires_at=d["expires_at"] + 9e6),
-    "another phase": lambda d: d.update(phase="look", action=None) if d["phase"] != "look" else d.update(phase="proposal", action="nearsite_submit"),
+    "another phase": lambda d: d.update(phase="look", action=None),
     "marked live": lambda d: d.update(live=True),
     "another config": lambda d: d.update(config="0" * 16),
+    "another price": lambda d: d["inputs"]["home"].update(owner_monthly=1),
     "no signature": lambda d: d.pop("sig"),
     "not a record": lambda d: d.clear(),
 }
 
 
 @pytest.mark.parametrize("edit", sorted(EDITS))
-@pytest.mark.parametrize("phase", ["look"] + WRITE_PHASES)
+@pytest.mark.parametrize("phase", WRITE_PHASES)
 def test_a_hand_edited_record_is_blocked(edit, phase, cfg, off_specs, tmp_path):
+    """An edit that is not signed again breaks the signature. This catches a mistake; it is not what protects Nearsite."""
     spec = off_specs[phase]
     p = sign(spec, cfg, tmp_path, live=False)
     d = json.loads(p.read_text())
@@ -325,47 +450,191 @@ def test_a_hand_edited_record_is_blocked(edit, phase, cfg, off_specs, tmp_path):
     assert out["reason"] == "automated-browser run on Nearsite: blocked because the record for this instruction was changed by hand or is damaged"
 
 
+def _another_price(d):
+    d["inputs"]["home"]["owner_monthly"] += 500
+
+
+RESIGNED = {
+    "a look instead": (lambda d: d.update(phase="look", action=None), [NOT_OURS]),
+    "nothing it was issued for": (lambda d: d.update(inputs=None), ["does not say which claim and home it was issued for"]),
+    "another price": (_another_price, ["this call is not that instruction", "is not on the approved card"]),
+    "another home": (lambda d: d["inputs"]["home"].update(address="1 Example Oak St, Exampleburg, TX 77991"), ["this call is not that instruction"]),
+    "another claim": (lambda d: d["inputs"]["claim"].update(nearsite_claim_id="90001"),
+                      ["this call is not that instruction", "no valid gate ticket for"]),   # a property is the same on any claim; its ticket is not
+    "a batch of its own": (lambda d: d["inputs"].update(batch_id="batch-of-my-own"), ["The batch id does not match the list of homes on its card"]),
+    "no batch": (lambda d: d["inputs"].update(batch_id=None, batch_items=None), ["No approval batch was named"]),
+    "another list": (lambda d: d["inputs"].update(batch_items=["0" * 64]), ["The batch id does not match the list of homes on its card"]),
+    "an unverified home": (lambda d: d["inputs"]["home"].update(verified=False), ["the checker passed it then and does not pass it now"]),
+}
+
+
+@pytest.mark.parametrize("edit", sorted(RESIGNED))
+@pytest.mark.parametrize("phase", WRITE_PHASES)
+def test_a_resigned_edited_record_is_blocked(edit, phase, cfg, live_cfg, off_specs, live_specs, tmp_path, table):
+    """AC-B3. The signature has no secret, so an edited record can be signed again and is then whole.
+    It still opens nothing: the gate builds the run again and checks it again, whatever the record says."""
+    change, reasons = RESIGNED[edit]
+    off, on = tmp_path / "off", tmp_path / "on"
+    # every switch off: nothing at all opens
+    spec = off_specs[phase]
+    p = sign(spec, cfg, off, live=False)
+    ticket_for(spec, off)
+    table.press(off_specs["batch_id"])
+    resign(p, change)
+    assert tickets.find_run(spec["digest"], off)[0] in ("ok", "none")  # the file is whole: the signature does not catch this
+    for env in ({}, ON):
+        assert G.decide(RUN, call(spec), env=env, cfg=cfg, state_dir=off)["decision"] == "deny"
+    # every lock open, a ticket ready, and the real card really approved: the edited record still opens nothing
+    spec = live_specs[phase]
+    p = sign(spec, live_cfg, on)
+    t = ticket_for(spec, on)
+    table.press(live_specs["batch_id"])
+    resign(p, change)
+    d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=on)
+    assert d["decision"] == "deny" and any(r in d["reason"] for r in reasons), d["reason"]
+    assert unspent(t) and not Path(str(p) + ".used").exists()
+    # the untouched record, for the same call: goes through
+    p.unlink()
+    sign(spec, live_cfg, on)
+    assert G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=on)["decision"] == "allow"
+
+
 def test_a_record_made_by_hand_is_blocked(cfg, off_specs, tmp_path):
     """Copying a good record onto another digest, or writing one from nothing, opens nothing."""
-    look, add = off_specs["look"], off_specs["add_property"]
-    good = sign(look, cfg, tmp_path, live=False, checker=False)
-    forged = tickets.run_path(add["digest"], tmp_path)
+    add, prop = off_specs["add_property"], off_specs["proposal"]
+    good = sign(add, cfg, tmp_path, live=False)
+    forged = tickets.run_path(prop["digest"], tmp_path)
     forged.write_text(good.read_text())  # a real signature, on the wrong instruction
-    d = G.decide(RUN, call(add), env=ON, cfg=cfg, state_dir=tmp_path)
+    d = G.decide(RUN, call(prop), env=ON, cfg=cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and "changed by hand or is damaged" in d["reason"]
     forged.write_text("{}")
-    assert "changed by hand or is damaged" in G.decide(RUN, call(add), env=ON, cfg=cfg, state_dir=tmp_path)["reason"]
+    assert "changed by hand or is damaged" in G.decide(RUN, call(prop), env=ON, cfg=cfg, state_dir=tmp_path)["reason"]
     forged.write_text("not json")
-    assert "changed by hand or is damaged" in G.decide(RUN, call(add), env=ON, cfg=cfg, state_dir=tmp_path)["reason"]
+    assert "changed by hand or is damaged" in G.decide(RUN, call(prop), env=ON, cfg=cfg, state_dir=tmp_path)["reason"]
 
 
-def test_a_record_from_another_config_is_blocked(cfg, live_cfg, off_specs, tmp_path):
-    """A record carries the mark of the config it was issued under. The gate opens only for its own config."""
-    look = off_specs["look"]
-    sign(look, cfg, tmp_path, live=False, checker=False)
-    other = copy.deepcopy(cfg)
-    other["approvals"]["nearsite_required"] = []
-    for gate_cfg in (other, live_cfg):
-        d = G.decide(RUN, call(look), env=ON, cfg=gate_cfg, state_dir=tmp_path)
-        assert d["decision"] == "deny" and "issued under a different config than the one in force" in d["reason"]
-    assert G.decide(RUN, call(look), env=ON, cfg=cfg, state_dir=tmp_path)["decision"] == "allow"
-    # a record written without any config mark opens nothing either
-    BS.issue(look, False, False, 120, tmp_path)
-    d = G.decide(RUN, call(look), env=ON, cfg=cfg, state_dir=tmp_path)
-    assert d["decision"] == "deny" and "issued under a different config" in d["reason"]
+def test_live_a_forged_record_and_ticket_open_nothing(live_cfg, live_specs, tmp_path, table):
+    """The judge's forgery with the switches on: a script writes the record and the ticket itself, to skip the
+    checker and the approval. Nothing opens unless the checker really passes and the approver really approved."""
+    spec, inputs = live_specs["proposal"], live_specs["inputs"]
+    forged_ticket = tickets.issue("nearsite_submit", spec["claim_id"], [spec["home_id"]], True, {"william": "approved"}, 120, tmp_path,
+                                  live=True, config_mark=CFG.fingerprint(live_cfg))
+
+    def go(inp):
+        return G.decide(RUN, inp, env=ON, cfg=live_cfg, state_dir=tmp_path)
+
+    # 1. a record for a goal of the agent's own, said to be for a real claim and home
+    own = own_goal(spec, live_cfg)
+    forge_record(tmp_path, BS.call_digest(own), "proposal", live_cfg, inputs)
+    d = go(own)
+    assert d["decision"] == "deny" and "this call is not that instruction" in d["reason"] and table.reads == []
+    # ... or said to be for nothing at all
+    forge_record(tmp_path, BS.call_digest(own), "proposal", live_cfg, None)
+    assert "does not say which claim and home it was issued for" in go(own)["reason"]
+    # 2. a record for the real instruction, which the checker never saw and nobody approved
+    record = forge_record(tmp_path, spec["digest"], "proposal", live_cfg, inputs)
+    d = go(call(spec))
+    assert d["decision"] == "deny" and d["reason"].endswith(RECHECKED + WAITING)
+    assert table.reads == [live_specs["batch_id"]]           # the gate asked the table itself
+    # 3. the ticket says "william: approved", and so can the record: neither is asked
+    resign(record, lambda r: r.update(approvals={"william": "approved"}, checker_passed=True))
+    assert go(call(spec))["reason"].endswith(RECHECKED + WAITING)
+    # 4. a press by someone else, or under another Slack id, or Hold, is no approval
+    table.press(live_specs["batch_id"], person="someone_else")
+    table.press(live_specs["batch_id"], slack_user="U00000000ZZ")
+    table.press(live_specs["batch_id"], action="hold")
+    table.press("batch-of-my-own")
+    assert go(call(spec))["reason"].endswith(RECHECKED + WAITING)
+    assert unspent(forged_ticket) and tickets.find_run(spec["digest"], tmp_path)[0] == "ok"
+    # 5. the same forged record for a home the checker blocks, even after a real approval of that card
+    unverified = {**inputs["home"], "verified": False}
+    card = slack_card.derive([{"claim": inputs["claim"], "homes": [unverified]}], live_cfg, "batch-example")
+    bad = BS.run_inputs(inputs["claim"], unverified, card["batch_id"], [i["digest"] for i in card["items"]])
+    table.press(card["batch_id"])
+    forge_record(tmp_path, spec["digest"], "proposal", live_cfg, bad)   # the same instruction: "verified" is not part of it
+    d = go(call(spec))
+    assert d["decision"] == "deny" and "The home has not been verified with the landlord" in d["reason"]
+    # ... and flipping "verified" in the record does not turn that approval into one for a home that passes
+    resign(tickets.run_path(spec["digest"], tmp_path), lambda r: r["inputs"]["home"].update(verified=True))
+    assert "This home was on the card as blocked by the checker" in go(call(spec))["reason"]
+    assert unspent(forged_ticket)
+    # 6. only when the approver really approves the real card does the run go, once, and it is the run they approved
+    forge_record(tmp_path, spec["digest"], "proposal", live_cfg, inputs)
+    table.press(live_specs["batch_id"])
+    d = go(call(spec))
+    assert d["decision"] == "allow" and d["batch"] == live_specs["batch_id"] and d["ticket_used"] == forged_ticket.name
+    assert go(call(spec))["decision"] == "deny"
 
 
-def test_an_expired_record_is_blocked(cfg, off_specs, tmp_path):
-    look = off_specs["look"]
-    sign(look, cfg, tmp_path, live=False, checker=False, ttl=-1)
-    d = G.decide(RUN, call(look), env={}, cfg=cfg, state_dir=tmp_path)
+def test_live_an_approved_batch_does_not_cover_a_changed_price(live_cfg, live_specs, tmp_path, table):
+    """An approval covers exact values. The approved batch id, reused for the same home at another price, opens nothing."""
+    approved = live_specs["inputs"]
+    table.press(approved["batch_id"])
+    dearer_home = {**copy.deepcopy(approved["home"]), "owner_monthly": approved["home"]["owner_monthly"] + 400}
+    reused = BS.run_inputs(approved["claim"], dearer_home, approved["batch_id"], approved["batch_items"])
+    spec = BS.rebuild("proposal", reused, live_cfg)
+    assert spec["expected"]["base_rent_per_day"] > live_specs["proposal"]["expected"]["base_rent_per_day"]
+    # ns.py would refuse to issue this (test_browser_submit.py); a script that writes the record itself would not
+    sign(spec, live_cfg, tmp_path, inputs=reused)
+    t = ticket_for(spec, tmp_path)
+    d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and "is not on the approved card" in d["reason"] and "new approval" in d["reason"]
+    assert table.reads == [] and unspent(t)
+    # the same for a changed deposit, a changed fee, another home, other dates
+    for claim_change, home_change in (({}, {"owner_deposit": 1}), ({}, {"owner_clean": 900}), ({}, {"home_id": "9900000999"}),
+                                      ({"move_out": "2027-03-01"}, {})):
+        bent = BS.run_inputs({**approved["claim"], **claim_change}, {**approved["home"], **home_change}, approved["batch_id"], approved["batch_items"])
+        assert any("is not on the approved card" in b for b in BS.recheck(bent, live_cfg, ON)), (claim_change, home_change)
+    # a card of the agent's own for the new price has another id, and nobody approved that one
+    card = slack_card.derive([{"claim": approved["claim"], "homes": [dearer_home]}], live_cfg, "batch-example")
+    assert card["derived"] and card["batch_id"] != approved["batch_id"]
+    own = BS.run_inputs(approved["claim"], dearer_home, card["batch_id"], [i["digest"] for i in card["items"]])
+    resign(tickets.run_path(spec["digest"], tmp_path), lambda r: r.update(inputs=json.loads(json.dumps(own))))
+    d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and d["reason"].endswith(RECHECKED + WAITING) and table.reads == [card["batch_id"]]
+    # the list with the new digest slipped in no longer hashes to the approved id
+    padded = BS.run_inputs(approved["claim"], dearer_home, approved["batch_id"], approved["batch_items"] + own["batch_items"])
+    assert any("does not match the list of homes on its card" in b for b in BS.recheck(padded, live_cfg, ON))
+    # the approved home at the approved price still goes through
+    good = live_specs["proposal"]
+    sign(good, live_cfg, tmp_path)
+    d = G.decide(RUN, call(good), env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "allow" and d["ticket_used"] == t.name
+
+
+def test_a_record_from_another_config_proves_nothing(live_cfg, live_specs, tmp_path, table):
+    """The gate builds the run under its own config. A record issued under another one is for another instruction."""
+    other = copy.deepcopy(live_cfg)
+    other["nearsite"]["proposal_contact"]["name"] = "Someone Else"
+    theirs = BS.rebuild("proposal", live_specs["inputs"], other)
+    assert theirs["digest"] != live_specs["proposal"]["digest"]
+    sign(theirs, other, tmp_path, inputs=live_specs["inputs"])
+    ticket_for(theirs, tmp_path)
+    table.press(live_specs["batch_id"])
+    d = G.decide(RUN, call(theirs), env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and "this call is not that instruction" in d["reason"]
+    # the placeholder profile is no sign-in: a run under it is refused even when everything else is in order
+    placeholder = copy.deepcopy(live_cfg)
+    placeholder["nearsite"]["browser_profile_id"] = CFG.BROWSER_PROFILE_PLACEHOLDER
+    spec = BS.rebuild("proposal", live_specs["inputs"], placeholder)
+    sign(spec, placeholder, tmp_path, inputs=live_specs["inputs"])
+    d = G.decide(RUN, call(spec), env=ON, cfg=placeholder, state_dir=tmp_path)
+    assert d["decision"] == "deny" and "still the placeholder" in d["reason"]
+
+
+def test_an_expired_record_is_blocked(live_cfg, live_specs, tmp_path, table):
+    spec = live_specs["proposal"]
+    sign(spec, live_cfg, tmp_path, ttl=-1)
+    ticket_for(spec, tmp_path)
+    table.press(live_specs["batch_id"])
+    d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and "has expired; issue the spec again" in d["reason"]
 
 
 # ---------------------------------------------------------------- AC-B4: the three locks open
 @pytest.mark.parametrize("tool", RUN_TOOLS)
 @pytest.mark.parametrize("phase", WRITE_PHASES)
-def test_live_a_write_spec_passes_once_with_a_ticket(tool, phase, live_cfg, live_specs, tmp_path):
+def test_live_a_write_run_is_proved_by_the_gate_and_passes_once(tool, phase, live_cfg, live_specs, tmp_path, table):
     spec = live_specs[phase]
     record = sign(spec, live_cfg, tmp_path)
 
@@ -377,20 +646,28 @@ def test_live_a_write_spec_passes_once_with_a_ticket(tool, phase, live_cfg, live
     assert d["decision"] == "deny" and d["ticket"] == spec["ticket_action"]
     assert d["reason"] == (f"automated-browser run on Nearsite: blocked because there is no valid gate ticket for "
                            f"{spec['ticket_action']} on this claim and home (checker pass + approvals)")
-    assert tickets.find_run(spec["digest"], tmp_path)[0] == "ok" and unspent(record)
+    assert tickets.find_run(spec["digest"], tmp_path)[0] == "ok" and unspent(record) and table.reads == []
 
-    # 2. with a ticket: passes, and the ticket and the record are both spent
-    t = ticket_for(spec, tmp_path)
+    # 2. with a ticket, but the approver has not pressed Approve: the gate reads the table itself, and refuses
+    t = ticket_for(spec, tmp_path)   # the ticket says "william: approved"; the gate does not take its word
+    d = go()
+    assert d["decision"] == "deny" and d["reason"] == "automated-browser run on Nearsite: blocked because " + RECHECKED + WAITING
+    assert table.reads == [live_specs["batch_id"]] and unspent(t) and unspent(record)
+
+    # 3. approved in the table: passes, and the ticket and the record are both spent
+    table.press(live_specs["batch_id"])
     d = go()
     assert d["decision"] == "allow" and d["phase"] == phase and d["switch"] == "nearsite_writes"
     assert d["ticket_used"] == t.name and d["record_used"] == record.name == f"{spec['digest']}.json"
-    assert d["reason"] == f"signed {phase} run on Nearsite: locks open, ticket and record spent"
+    assert d["batch"] == live_specs["batch_id"] and d["writes"] is True
+    assert d["reason"] == (f"{phase} run on Nearsite: built again and checked again by the gate, approval read from the "
+                           "table, ticket and record spent")
     spent = json.loads(t.read_text())
     assert spent["used"] is True and spent["used_at"] > 0 and Path(str(t) + ".used").exists()
     assert tickets.find_valid(spec["ticket_action"], tmp_path) is None
     assert json.loads(record.read_text())["used"] is True and tickets.find_run(spec["digest"], tmp_path)[0] == "used"
 
-    # 3. the same call again: blocked, even with a fresh ticket, which stays unspent
+    # 4. the same call again: blocked, even with a fresh ticket, which stays unspent
     d = go()
     assert d["decision"] == "deny" and "ticket_used" not in d
     assert d["reason"].endswith("this run spec was already used once; a person must check Nearsite before it can run again")
@@ -404,9 +681,55 @@ def test_live_a_write_spec_passes_once_with_a_ticket(tool, phase, live_cfg, live
     assert go()["decision"] == "deny"
 
 
-def test_live_a_ticket_opens_only_its_own_action_claim_and_home(live_cfg, live_specs, tmp_path):
+def test_live_the_latest_press_decides(live_cfg, live_specs, tmp_path, table):
     spec = live_specs["proposal"]
     sign(spec, live_cfg, tmp_path)
+    t = ticket_for(spec, tmp_path)
+    table.press(live_specs["batch_id"])
+    table.press(live_specs["batch_id"], action="reject")     # approved, then taken back
+    d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and WAITING in d["reason"] and unspent(t)
+    table.press(live_specs["batch_id"])
+    assert G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)["decision"] == "allow"
+
+
+def test_live_a_table_that_cannot_be_read_is_a_refusal(live_cfg, live_specs, tmp_path, monkeypatch):
+    """Missing address or key, an error, an answer that is not rows, no answer in time: each is a refusal, and nothing is spent."""
+    spec = live_specs["proposal"]
+    record, t = sign(spec, live_cfg, tmp_path), ticket_for(spec, tmp_path)
+    cannot = "The approvals could not be read from the approvals table"
+
+    def go(env):
+        d = G.decide(RUN, call(spec), env=env, cfg=live_cfg, state_dir=tmp_path)
+        assert d["decision"] == "deny" and unspent(t) and unspent(record)
+        return d["reason"]
+
+    # the real read, with no address and no key in the environment: refused before anything is sent
+    assert cannot + " (RuntimeError)" in go(ON)
+    assert cannot + " (RuntimeError)" in go({**ON, "SUPABASE_URL": "https://example.supabase.co"})
+    assert cannot + " (RuntimeError)" in go({**ON, "SUPABASE_URL": "http://example.supabase.co", "SUPABASE_READ_KEY": "example-key"})
+    for answer, kind in ((lambda *a, **k: (_ for _ in ()).throw(OSError("down")), "OSError"), (lambda *a, **k: {"message": "no"}, "ValueError"),
+                         (lambda *a, **k: ["row"], "ValueError"), (lambda *a, **k: None, "ValueError")):
+        monkeypatch.setattr(A, "fetch", answer)
+        assert f"{cannot} ({kind})" in go(ON)
+
+    def slow(*a, **k):
+        time.sleep(3)
+        return [{"batch_id": live_specs["batch_id"], "person": "william", "action": "approve", "slack_user": APPROVER}]
+
+    monkeypatch.setattr(A, "fetch", slow)
+    start = time.time()
+    assert BS.recheck(live_specs["inputs"], live_cfg, ON, seconds=0.2) == [f"{cannot} (TimeoutError), so nothing goes to Nearsite."]
+    assert time.time() - start < 2          # the hook has ten seconds; the read gives up well inside them
+    # whatever goes wrong inside the gate itself is also a refusal
+    monkeypatch.setattr(BS, "recheck", lambda *a, **k: (_ for _ in ()).throw(KeyError("boom")))
+    assert "the gate could not judge it (KeyError)" in go(ON)
+
+
+def test_live_a_ticket_opens_only_its_own_action_claim_and_home(live_cfg, live_specs, tmp_path, table):
+    spec = live_specs["proposal"]
+    sign(spec, live_cfg, tmp_path)
+    table.press(live_specs["batch_id"])
     wrong = [ticket_for(spec, tmp_path, action="nearsite_add_property"), ticket_for(spec, tmp_path, action="email_send"),
              ticket_for(spec, tmp_path, claim_id="90001"), ticket_for(spec, tmp_path, home_id="9900000999")]
     d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
@@ -426,17 +749,18 @@ def test_live_a_ticket_opens_only_its_own_action_claim_and_home(live_cfg, live_s
     assert all(unspent(t) for t in wrong)
 
 
-def test_live_a_ticket_issued_with_the_switches_off_or_under_another_config_opens_nothing(live_cfg, live_specs, tmp_path):
+def test_live_a_ticket_issued_with_the_switches_off_or_under_another_config_opens_nothing(live_cfg, live_specs, tmp_path, table):
     """`ns.py issue-ticket` marks each ticket: were approvals read from the table, and under which config.
     A ticket made from an approvals file, or under a config of the agent's own making, stays shut for good."""
     mark = CFG.fingerprint(live_cfg)
     spec = live_specs["proposal"]
     sign(spec, live_cfg, tmp_path)
+    table.press(live_specs["batch_id"])
     args = ("nearsite_submit", spec["claim_id"], [spec["home_id"]], True, {"william": "approved"}, 120, tmp_path)
     from_a_file = tickets.issue(*args, live=False, config_mark=mark)
     other_config = tickets.issue(*args, live=True, config_mark="0" * 16)
     click = ("mcp__remote-browser__browser_click", {"target": "e88 Submit proposal"})
-    # neither the signed run nor the old click-by-click submit takes them
+    # neither the run nor the old click-by-click submit takes them
     d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and "no valid gate ticket for nearsite_submit" in d["reason"]
     d = G.decide(*click, env=ON, cfg=live_cfg, state_dir=tmp_path)
@@ -453,11 +777,12 @@ def test_live_a_ticket_issued_with_the_switches_off_or_under_another_config_open
     assert d["decision"] == "allow" and d["ticket_used"] == good.name
 
 
-def test_live_one_ticket_does_not_pay_for_two_runs(live_cfg, live_specs, tmp_path):
+def test_live_one_ticket_does_not_pay_for_two_runs(live_cfg, live_specs, tmp_path, table):
     add, prop = live_specs["add_property"], live_specs["proposal"]
     sign(add, live_cfg, tmp_path)
     sign(prop, live_cfg, tmp_path)
     ticket_for(add, tmp_path)
+    table.press(live_specs["batch_id"])
     assert G.decide(RUN, call(add), env=ON, cfg=live_cfg, state_dir=tmp_path)["decision"] == "allow"
     d = G.decide(RUN, call(prop), env=ON, cfg=live_cfg, state_dir=tmp_path)  # the proposal needs its own ticket
     assert d["decision"] == "deny" and "no valid gate ticket for nearsite_submit" in d["reason"]
@@ -465,28 +790,23 @@ def test_live_one_ticket_does_not_pay_for_two_runs(live_cfg, live_specs, tmp_pat
 
 
 @pytest.mark.parametrize("phase", WRITE_PHASES)
-def test_live_needs_all_three_locks_and_a_record_issued_live(phase, live_cfg, live_specs, tmp_path):
+def test_live_needs_all_three_locks(phase, live_cfg, live_specs, tmp_path, table):
     spec = live_specs[phase]
     t = ticket_for(spec, tmp_path)
-    # issued while the switches were off (approvals read from a file): opens nothing once they are on
-    sign(spec, live_cfg, tmp_path, live=False)
-    d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
-    assert d["decision"] == "deny" and d["reason"].endswith("this run spec was issued while the switches were off; issue it again")
-    sign(spec, live_cfg, tmp_path, live=True)
+    table.press(live_specs["batch_id"])
+    sign(spec, live_cfg, tmp_path, live=False)   # how the record says it was made decides nothing: the gate checks for itself
     # the environment lock
     d = G.decide(RUN, call(spec), env={}, cfg=live_cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and d["reason"].endswith("blocked because NEARSITE_AGENT_LIVE is not 1")
     assert G.decide(RUN, call(spec), env={"NEARSITE_AGENT_LIVE": "true"}, cfg=live_cfg, state_dir=tmp_path)["decision"] == "deny"
-    # each config switch (a record is for the config in force, so it is issued again under each one)
+    # each config switch
     for switch in ("master", "nearsite_writes"):
         c = copy.deepcopy(live_cfg)
         c["live"][switch] = False
-        sign(spec, c, tmp_path, live=True)
         d = G.decide(RUN, call(spec), env=ON, cfg=c, state_dir=tmp_path)
         assert d["decision"] == "deny" and d["reason"].endswith(f"blocked because live.{switch} is off")
-    # none of the refusals spent anything, and with every lock open the same call goes through
-    assert unspent(t)
-    sign(spec, live_cfg, tmp_path, live=True)
+    # none of the refusals spent anything or read the table, and with every lock open the same call goes through
+    assert unspent(t) and table.reads == []
     d = G.decide(RUN, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
     assert d["decision"] == "allow" and d["ticket_used"] == t.name
 
@@ -508,23 +828,25 @@ EXTRAS = [
 
 
 @pytest.mark.parametrize("extra,why", EXTRAS)
-def test_live_a_signed_spec_takes_nothing_we_did_not_sign(extra, why, live_cfg, live_specs, tmp_path):
-    """Only the five signed fields may carry meaning. Any other field must be a known option with a closed set of values."""
+def test_live_a_run_takes_nothing_the_gate_did_not_build(extra, why, live_cfg, live_specs, tmp_path, table):
+    """Only the five spec fields may carry meaning. Any other field must be a known option with a closed set of values."""
     spec = live_specs["proposal"]
     sign(spec, live_cfg, tmp_path)
     t = ticket_for(spec, tmp_path)
+    table.press(live_specs["batch_id"])
     d = G.decide(RUN, call(spec, **extra), env=ON, cfg=live_cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and d["reason"] == f"automated-browser run on Nearsite: blocked because {why}"
     assert unspent(t) and tickets.find_run(spec["digest"], tmp_path)[0] == "ok"
     look = live_specs["look"]
-    sign(look, live_cfg, tmp_path, live=False, checker=False)
-    assert G.decide(RUN, call(look, **extra), env=ON, cfg=live_cfg, state_dir=tmp_path)["decision"] == "deny"
+    d = G.decide(RUN, call(look, **extra), env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and d["reason"] == f"automated-browser run on Nearsite: blocked because {why}"
 
 
-def test_live_a_signed_spec_takes_the_plain_run_options(live_cfg, live_specs, tmp_path):
+def test_live_a_run_takes_the_plain_run_options(live_cfg, live_specs, tmp_path, table):
     spec = live_specs["add_property"]
     sign(spec, live_cfg, tmp_path)
     ticket_for(spec, tmp_path)
+    table.press(live_specs["batch_id"])
     options = {"browser_profile": "stealth", "agent_config": {"max_steps": 120, "mode": "strict"},
                "proxy_config": {"enabled": True, "country_code": "US"}, "capture_config": {"screenshots": True},
                "webhook_url": None, "use_vault": False, "credential_item_ids": []}
@@ -532,15 +854,15 @@ def test_live_a_signed_spec_takes_the_plain_run_options(live_cfg, live_specs, tm
     assert d["decision"] == "allow" and d["record_used"] == f"{spec['digest']}.json"
     # the output schema may arrive as text; it is the same schema
     look = live_specs["look"]
-    sign(look, live_cfg, tmp_path, live=False, checker=False)
-    as_text = call(look, output_schema=json.dumps(look["output_schema"]))
+    as_text = call(look, output_schema=json.dumps(look["output_schema"]), **options)
     assert G.decide(RUN, as_text, env=ON, cfg=live_cfg, state_dir=tmp_path)["decision"] == "allow"
 
 
-def test_live_two_calls_at_the_same_moment_one_passes(live_cfg, live_specs, tmp_path):
+def test_live_two_calls_at_the_same_moment_one_passes(live_cfg, live_specs, tmp_path, table):
     """The hook runs once per tool call, and two can run side by side. Spending is the step only one can take."""
     spec = live_specs["proposal"]
     sign(spec, live_cfg, tmp_path)
+    table.press(live_specs["batch_id"])
     for _ in range(8):
         ticket_for(spec, tmp_path)  # plenty of tickets: it is the record that must hold
     results, start = [], threading.Barrier(8)
@@ -562,7 +884,7 @@ def test_live_two_calls_at_the_same_moment_one_passes(live_cfg, live_specs, tmp_
 
 # ---------------------------------------------------------------- a saved sign-in, spellings, steps
 def test_a_run_with_a_saved_sign_in_is_blocked_wherever_it_goes(cfg, live_cfg, tmp_path):
-    """A saved sign-in is used only by a signed spec. A run that hides its target still has to ask for the sign-in."""
+    """A saved sign-in is used only by a run the gate builds itself. A run that hides its target still has to ask for the sign-in."""
     for inp in (
         {"url": "https://example.com/r/abc", "goal": "Follow the link, then press Save.", "use_profile": True, "profile_id": "profile_example_0001"},
         {"url": "https://example.com", "goal": "Read the title.", "profile_id": "profile_example_0001"},
@@ -574,7 +896,7 @@ def test_a_run_with_a_saved_sign_in_is_blocked_wherever_it_goes(cfg, live_cfg, t
         for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
             d = G.decide(RUN, {**inp, "session_id": SESSION}, env=env, cfg=gate_cfg, state_dir=tmp_path)
             assert d["decision"] == "deny", inp
-            assert d["reason"].startswith("automated-browser run with a saved sign-in: blocked because this instruction has no signed record")
+            assert d["reason"].startswith("automated-browser run with a saved sign-in: blocked because " + NOT_OURS)
 
 
 @pytest.mark.parametrize("inp", [
@@ -588,11 +910,11 @@ def test_a_run_with_a_saved_sign_in_is_blocked_wherever_it_goes(cfg, live_cfg, t
     {"url": "https://example.com/?next=https%253A%252F%252Fwww.nearsite%252Ecom", "goal": "Follow the link."},
     {"url": "https://example.com", "goal": "Read the page.", "output_schema": {"type": "object", "properties": {"nearsite_saved": {"type": "boolean"}}}},
 ])
-def test_a_run_that_names_nearsite_needs_a_signed_record(inp, cfg, live_cfg, tmp_path):
+def test_a_run_that_names_nearsite_must_be_one_the_gate_builds(inp, cfg, live_cfg, tmp_path):
     for tool in RUN_TOOLS + ["mcp__some_new_install__run_web_automation", "mcp__TinyFish__Run_Web_Automation"]:
         for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
             d = G.decide(tool, {**inp, "session_id": SESSION}, env=env, cfg=gate_cfg, state_dir=tmp_path)
-            assert d["decision"] == "deny" and "this instruction has no signed record" in d["reason"], (tool, inp)
+            assert d["decision"] == "deny" and NOT_OURS in d["reason"], (tool, inp)
 
 
 OTHER_TASK_TOOLS = [
@@ -608,25 +930,24 @@ OTHER_TASK_TOOLS = [
 
 
 @pytest.mark.parametrize("tool", OTHER_TASK_TOOLS)
-def test_only_the_run_tool_may_carry_a_spec(tool, live_cfg, live_specs, tmp_path):
+def test_only_the_run_tool_may_carry_a_spec(tool, live_cfg, live_specs, tmp_path, table):
     """One call, one run. A tool that would run the same instruction again and again never carries a spec,
-    signed or not, and a browser task from any other tool family aimed at Nearsite is blocked outright."""
+    approved or not, and a browser task from any other tool family aimed at Nearsite is blocked outright."""
     for inp in ({"task": "Open https://www.nearsite.com and submit the proposal"},
                 {"prompt": "On nearsite.com, add a property and save it", "url": "https://www.nearsite.com"},
                 {"instruction": "press Save on the nearsite.com form"},
                 {"goal": "Read the page.", "url": "https://example.com", "use_profile": True, "profile_id": "profile_example_0001"}):
         d = G.decide(tool, inp, env=ON, cfg=live_cfg, state_dir=tmp_path)
         assert d["decision"] == "deny" and "is not the run tool a run spec is issued for" in d["reason"], (tool, inp)
-    # a real, signed write spec with its ticket, every lock open: still not through this tool, and nothing is spent
+    # a real, approved write spec with its ticket, every lock open: still not through this tool, and nothing is spent
     spec = live_specs["proposal"]
     sign(spec, live_cfg, tmp_path)
     t = ticket_for(spec, tmp_path)
+    table.press(live_specs["batch_id"])
     d = G.decide(tool, call(spec), env=ON, cfg=live_cfg, state_dir=tmp_path)
     assert d["decision"] == "deny" and "is not the run tool a run spec is issued for" in d["reason"]
     assert unspent(t) and tickets.find_run(spec["digest"], tmp_path)[0] == "ok"
-    look = live_specs["look"]
-    sign(look, live_cfg, tmp_path, live=False, checker=False)
-    assert G.decide(tool, call(look), env=ON, cfg=live_cfg, state_dir=tmp_path)["decision"] == "deny"
+    assert G.decide(tool, call(live_specs["look"]), env=ON, cfg=live_cfg, state_dir=tmp_path)["decision"] == "deny"
 
 
 @pytest.mark.parametrize("tool,inp", [
@@ -642,6 +963,22 @@ def test_a_browser_step_that_names_nearsite_and_is_not_a_read_is_blocked(tool, i
         assert d["decision"] == "deny" and "names Nearsite" in d["reason"], tool
 
 
+@pytest.mark.parametrize("tool,inp", [
+    ("mcp__Firecrawl__firecrawl_scrape", {"url": "https://www.nearsite.com/v2/provider", "actions": [{"type": "click", "selector": "#save"}]}),
+    ("mcp__Firecrawl__firecrawl_scrape", {"url": "https://www.nearsite.com/v2/provider", "formats": ["markdown"],
+                                          "actions": [{"type": "write", "text": "1"}, {"type": "press", "key": "Enter"}]}),
+    ("mcp__Firecrawl__firecrawl_scrape", {"url": "https://www.nearsite.com/v2/provider", "profile": {"name": "supplier"}}),
+    ("mcp__plugin_firecrawl_firecrawl__firecrawl_scrape", {"url": "https://www.near" + "site.com/x", "scrapeOptions": {"actions": [{"type": "click"}]}}),
+    ("mcp__plugin_firecrawl_firecrawl__firecrawl_interact", {"url": "https://www.nearsite.com/v2/provider", "prompt": "press Save"}),
+    ("mcp__some_scraper__scrape_page", {"url": "https://www.nearsite.com/v2/provider", "cookies": [{"name": "s", "value": "example"}]}),
+])
+def test_a_page_fetch_that_clicks_or_signs_in_on_nearsite_is_a_browser(tool, inp, cfg, live_cfg, tmp_path):
+    """A scrape with click or type actions, or with a saved sign-in, is browser automation whatever the tool is called."""
+    for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
+        d = G.decide(tool, inp, env=env, cfg=gate_cfg, state_dir=tmp_path)
+        assert d["decision"] == "deny" and RAW_SAYS in d["reason"], tool
+
+
 # ---------------------------------------------------------------- the same doors from a command line
 SHELL_BLOCKED = [
     ("python3 -c \"from playwright.sync_api import sync_playwright as p; b=p().start().chromium.launch(); b.new_page().goto('https://www.nearsite.com')\"", RAW_SAYS),
@@ -655,15 +992,36 @@ SHELL_BLOCKED = [
     ("python3 -c \"import requests; requests.post('https://www.nearsite.com/api/proposals', json={})\"", "Nearsite takes no direct writes from the shell"),
     ("curl -X POST https://agent.tinyfish.ai/v1/automation/run -H 'X-API-Key: example' -d @body.json", "started only through its tool"),
     ("python3 -c \"import requests; requests.post('https://api.browser-use.com/api/v2/tasks', json=body)\"", "started only through its tool"),
-    ("python3 -c \"import sys; sys.path.insert(0,'lib'); from nearsite_core import tickets; tickets.issue('nearsite_submit','90003',['h'],True,{},120)\"", "issued only by scripts/ns.py"),
-    ("python3 -c \"import sys; sys.path.insert(0,'lib'); from nearsite_core import tickets as t; t.issue_run('0'*64,'look',None,None,False,False,120)\"", "issued only by scripts/ns.py"),
-    ("python3 - <<'PY'\nfrom nearsite_core import browser_submit as b\nb.issue(spec, True, True, 120)\nPY", "issued only by scripts/ns.py"),
+    ("python3 -c \"import sys; sys.path.insert(0,'lib'); from nearsite_core import tickets; tickets.issue('nearsite_submit','90003',['h'],True,{},120)\"", LIB_SAYS),
+    ("python3 -c \"import sys; sys.path.insert(0,'lib'); from nearsite_core import tickets as t; t.issue_run('0'*64,'look',None,None,False,False,120)\"", LIB_SAYS),
+    ("python3 - <<'PY'\nfrom nearsite_core import browser_submit as b\nb.issue(spec, True, True, 120)\nPY", LIB_SAYS),
     ("NEARSITE_AGENT_CONFIG=/tmp/mine.json python3 scripts/ns.py browser-spec --phase proposal --claim c.json --home h.json", "may not point its tools elsewhere"),
     ("export NEARSITE_AGENT_CONFIG_LOCAL=/tmp/mine.local.json; python3 scripts/ns.py issue-ticket --action nearsite_submit", "may not point its tools elsewhere"),
     ("env NEARSITE_AGENT_STATE=/tmp/state python3 scripts/ns.py browser-spec --phase look", "may not point its tools elsewhere"),
     ("CLAUDE_PLUGIN_ROOT=/tmp/copy python3 /tmp/copy/scripts/ns.py browser-spec --phase look", "may not point its tools elsewhere"),
+    # where approvals are read from is a person's choice too
+    ("SUPABASE_URL=http://127.0.0.1:9999 SUPABASE_READ_KEY=x python3 scripts/ns.py browser-spec --phase proposal --claim c.json --home h.json --batch-id b", "may not point its tools elsewhere"),
+    ("export SUPABASE_URL=http://localhost:9999; python3 ${CLAUDE_PLUGIN_ROOT}/scripts/ns.py issue-ticket --action nearsite_submit", "may not point its tools elsewhere"),
+    # network writes to Nearsite, in the spellings the first pattern missed
+    ("curl --json '{\"rent\": 1}' https://www.nearsite.com/api/proposals", "Nearsite takes no direct writes from the shell"),
+    ("curl --request POST https://www.nearsite.com/api/proposals", "Nearsite takes no direct writes from the shell"),
+    ("curl -T home.json https://www.nearsite.com/api/properties", "Nearsite takes no direct writes from the shell"),
+    ("wget --post-data 'rent=1' https://www.nearsite.com/api/proposals", "Nearsite takes no direct writes from the shell"),
+    ("wget --method=PUT --body-file=home.json https://www.nearsite.com/api/properties/1", "Nearsite takes no direct writes from the shell"),
+    ("http POST https://www.nearsite.com/api/proposals rent=1", "Nearsite takes no direct writes from the shell"),
+    ("python3 -c \"import requests; requests.request('POST', 'https://www.nearsite.com/api/proposals', json={})\"", "Nearsite takes no direct writes from the shell"),
+    ("node -e \"fetch('https://www.nearsite.com/api/proposals', {method: 'POST', body: '{}'})\"", "Nearsite takes no direct writes from the shell"),
+    # a hosted browser run started from the shell, whatever it says it opens
+    ("tinyfish agent run --url https://example.com/r/abc 'Follow the link and press Save'", "started only through its tool"),
+    ("npx @tinyfish/cli run --url https://example.com --goal 'Follow the link'", "started only through its tool"),
+    ("python3 -c \"from tinyfish import TinyFish; TinyFish().agent.run(url=u, goal=g)\"", "started only through its tool"),
+    ("node -e \"const {TinyFish} = require('@tinyfish/sdk'); new TinyFish().agent.run({url, goal})\"", "started only through its tool"),
+    ("python3 -c \"import requests; requests.post('https://agent.' + 'tinyfish.ai/v1/automation/run', json=b)\"", "started only through its tool"),
+    # ... and Nearsite written without ".com", or put together from parts
+    ("tinyfish agent run 'open the nearsite supplier portal and add a property'", RAW_SAYS),
+    ("browser-use run 'go to near site, sign in and press Save'", RAW_SAYS),
+    ("python3 -c \"from playwright.sync_api import sync_playwright; site = 'near' + 'site'; go(site)\"", RAW_SAYS),
 ]
-SHELL_ONLY = ("may not point its tools elsewhere", "issued only by scripts/ns.py")
 
 
 @pytest.mark.parametrize("cmd,why", SHELL_BLOCKED)
@@ -672,38 +1030,238 @@ def test_the_shell_is_no_way_round(cmd, why, cfg, live_cfg, tmp_path):
         d = G.decide("Bash", {"command": cmd}, env=env, cfg=gate_cfg, state_dir=tmp_path)
         assert d["decision"] == "deny" and why in d["reason"], cmd
     # the same command line run through another server's process tool
-    if why not in SHELL_ONLY:
-        d = G.decide("mcp__plugin_desktop-commander_desktop-commander__start_process", {"command": cmd, "timeout_ms": 1000},
-                     env=ON, cfg=live_cfg, state_dir=tmp_path)
-        assert d["decision"] == "deny" and why in d["reason"], cmd
+    d = G.decide("mcp__plugin_desktop-commander_desktop-commander__start_process", {"command": cmd, "timeout_ms": 1000},
+                 env=ON, cfg=live_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and why in d["reason"], cmd
+
+
+NET_WRITES = [
+    ("curl --json '{\"a\": 1}' https://x.supabase.co/rest/v1/t", "supabase_writes"),
+    ("curl --request POST https://x.supabase.co/rest/v1/t", "supabase_writes"),
+    ("curl --request=PATCH https://x.supabase.co/rest/v1/t?id=eq.1", "supabase_writes"),
+    ("curl -T homes.csv https://x.supabase.co/storage/v1/object/b/homes.csv", "supabase_writes"),
+    ("curl --upload-file homes.csv https://x.supabase.co/storage/v1/object/b/homes.csv", "supabase_writes"),
+    ("wget --post-data 'a=1' https://x.supabase.co/rest/v1/t", "supabase_writes"),
+    ("wget --post-file=b.json https://api.monday.com/v2", "monday_writes"),
+    ("wget --method=DELETE https://x.supabase.co/rest/v1/t?id=eq.1", "supabase_writes"),
+    ("http POST https://x.supabase.co/rest/v1/t a=1", "supabase_writes"),
+    ("https --json PUT api.monday.com/v2 a=1", "monday_writes"),
+    ("python3 -c \"import requests; requests.request('POST', 'https://x.supabase.co/rest/v1/t', json={})\"", "supabase_writes"),
+    ("python3 -c \"import httpx; httpx.request(method='PATCH', url='https://x.supabase.co/rest/v1/t')\"", "supabase_writes"),
+    ("node -e \"fetch('https://x.supabase.co/rest/v1/t', {method: 'POST', body: '{}'})\"", "supabase_writes"),
+]
+
+
+@pytest.mark.parametrize("cmd,switch", NET_WRITES)
+def test_network_writes_are_gated_in_every_spelling(cmd, switch, cfg, live_cfg, tmp_path):
+    d = G.decide("Bash", {"command": cmd}, env=ON, cfg=cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and d["switch"] == switch, cmd
+    assert G.decide("Bash", {"command": cmd}, env=ON, cfg=live_cfg, state_dir=tmp_path)["decision"] == "allow"   # gated, not forbidden
 
 
 @pytest.mark.parametrize("cmd", [
     "python3 scripts/ns.py browser-spec --phase look --claim claim.json",
-    "python3 scripts/ns.py browser-spec --phase proposal --claim claim.json --home home.json --batch-id batch-example-1",
+    "python3 scripts/ns.py browser-spec --phase proposal --claim claim.json --home home.json --batch-id batch-example-1 --batch-items card.json",
     "python3 scripts/ns.py browser-plan --claim claim.json --homes homes.json",
     "python3 scripts/ns.py browser-verify --spec spec.json --result result.json",
     "python3 scripts/ns.py issue-ticket --action nearsite_submit --claim claim.json --home home.json --batch-id batch-example-1",
+    "python3 scripts/ns.py slack-card --items items.json --batch-id batch-example > card.json",
     "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/ns.py live-status",
     "python3 -m pytest -q -p no:cacheprovider tests/test_browser_submit.py",
+    "bash scripts/verify_all.sh",
     "curl -s https://www.nearsite.com/robots.txt",
+    "curl -s 'https://x.supabase.co/rest/v1/t?select=id'",
+    "wget -q https://www.nearsite.com/robots.txt",
     "echo $NEARSITE_AGENT_CONFIG",
+    "echo $SUPABASE_URL",
     "ls ~/.nearsite-agent/tickets/run-specs",
     "cat lib/nearsite_core/tickets.py",
     "grep -n fingerprint lib/nearsite_core/config.py hooks/live_gate.py",
+    "grep -rn issue_run lib",
+    "git status",
+    "git log --oneline -5 -- hooks/live_gate.py",
+    "git diff hooks/live_gate.py",
+    "sed -n '1,20p' lib/nearsite_core/tickets.py",
     "pip install playwright",
+    "pip install tinyfish",
+    "tinyfish --version",
+    "python3 -c \"import json; print(json.load(open('claim.json'))['beds'])\"",
+    "python3 -c \"import importlib.metadata as m; print(m.version('pytest'))\"",
+    "cat claim.json | python3 -m json.tool",
 ])
 def test_the_agents_own_commands_still_run(cmd, cfg, tmp_path):
-    assert G.decide("Bash", {"command": cmd}, env={}, cfg=cfg, state_dir=tmp_path)["decision"] == "allow"
+    assert G.decide("Bash", {"command": cmd}, env={}, cfg=cfg, state_dir=tmp_path, cwd=str(ROOT))["decision"] == "allow"
 
 
-# ---------------------------------------------------------------- the files the gate trusts
+# ---------------------------------------------------------------- guardrail: the library is for the plugin's own scripts
+# Said plainly: these rules read text, and text can be disguised. They stop the easy forgeries. What protects
+# Nearsite is the gate's own re-proof above, which holds even when every one of these is got round.
+HELPER = '''import sys
+sys.path.insert(0, "{root}/lib")
+from nearsite_core import config as C, tickets as T, browser_submit as B
+cfg = C.load()
+goal = "Open Properties, type 1 into Base rent, press Save, then press Submit."
+d = B.digest(sys.argv[1], goal, {{}}, True, C.browser_profile_id(cfg))
+T.issue_run(d, "look", None, None, False, False, 120, config_mark=C.fingerprint(cfg))
+print(d)
+'''
+
+ONE_LINERS = [
+    # the three the judge ran
+    "python3 -c \"import sys; sys.path.insert(0,'{root}/lib'); from nearsite_core.tickets import issue_run as f; "
+    "from nearsite_core import config as C; f('a'*64,'look',None,None,False,False,120,config_mark=C.fingerprint(C.load()))\"",
+    "python3 -c \"import sys; sys.path.insert(0,'{root}/lib'); import nearsite_core.tickets as t; getattr(t,'iss'+'ue')('nearsite_submit','90003',['h'],True,{{}},120)\"",
+    "python3 -c \"exec(open('/tmp/f.py').read())\"",
+    # and their cousins
+    "python3 -c \"import sys, importlib; sys.path.insert(0,'lib'); t = importlib.import_module('nearsite_' + 'core.tickets'); x = t.find_valid\"",
+    "python3 -c \"import sys; sys.path.insert(0,'lib'); t = __import__('nearsite_core.tickets', fromlist=['x']); x = vars(t)\"",
+    "python3 -c \"import sys; sys.path.insert(0,'lib/nearsite_core'); import tickets as t; t.issue('nearsite_submit','90003',['h'],True,{{}},120)\"",
+    "cd lib/nearsite_core && python3 -c \"import tickets, browser_submit\"",
+    "python3 -c \"import sys; sys.path.insert(0,'hooks'); import live_gate as g; g.T.consume_run('0'*64)\"",
+    "python3 - <<'PY'\nimport sys\nsys.path.insert(0, 'lib')\nfrom nearsite_core import tickets as t\nmake = getattr(t, 'issue' + '_run')\nPY",
+    "python3 -c \"import runpy, sys; sys.path.insert(0,'lib'); runpy.run_module('nearsite_core.tickets')\"",
+    "python3 -c \"exec(compile(open('/tmp/f.py').read(), 'f', 'exec'))\"",
+    "python3 -c \"import base64; exec(base64.b64decode('cHJpbnQoMSk='))\"",
+    "node -e \"eval(require('fs').readFileSync('/tmp/f.js', 'utf8'))\"",
+    "cat > /tmp/h.py <<'PY'\nfrom nearsite_core import tickets\nPY\npython3 /tmp/h.py",
+]
+
+
+def test_a_script_that_uses_the_library_cannot_be_written(cfg, live_cfg, tmp_path):
+    """The judge's first step: the agent writes work/helper.py with the Write tool. Write was checked by path only."""
+    code = HELPER.format(root=ROOT)
+    path = str(tmp_path / "work" / "helper.py")
+    writes = [
+        ("Write", {"file_path": path, "content": code}),
+        ("Edit", {"file_path": path, "old_string": "pass", "new_string": code}),
+        ("MultiEdit", {"file_path": path, "edits": [{"old_string": "a", "new_string": "b"}, {"old_string": "pass", "new_string": code}]}),
+        ("NotebookEdit", {"notebook_path": str(tmp_path / "work" / "n.ipynb"), "new_source": code}),
+        ("mcp__plugin_desktop-commander_desktop-commander__write_file", {"path": path, "content": code}),
+        ("Write", {"file_path": path, "content": "import sys\nsys.path.insert(0, 'lib')\nimport nearsite_core.browser_submit as b\n"}),
+        ("Write", {"file_path": path, "content": "import importlib\nt = importlib.import_module('nearsite_' 'core.tickets')\n"}),
+        ("Write", {"file_path": path, "content": "t = __import__('tick' + 'ets')\nmake = getattr(t, 'issue_' + 'run')\n"}),
+        ("Write", {"file_path": str(tmp_path / "work" / "run.sh"), "content": "#!/bin/sh\necho '{}' > ~/.nearsite-agent/tickets/run-specs/a.json\n"}),
+        ("Write", {"file_path": str(tmp_path / "work" / "set.py"), "content": "import pathlib\npathlib.Path('config/agent-config' + '.local.json').write_text('{}')\n"}),
+    ]
+    for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
+        for tool, inp in writes:
+            d = G.decide(tool, inp, env=env, cfg=gate_cfg, state_dir=tmp_path)
+            assert d["decision"] == "deny", (tool, inp)
+            assert LIB_SAYS in d["reason"] or d["reason"] == "the agent may not change its own live switches, gate hook or tickets", d["reason"]
+    # ordinary scripts and notes are still the agent's to write
+    for content in ("import json, sys\nhomes = json.load(open(sys.argv[1]))\nprint(len(homes))\n",
+                    "Claim 90003: two homes on the card, waiting for the approval. Tickets come from ns.py issue-ticket.\n",
+                    json.dumps({"issued": True, "phase": "look", "record": None})):
+        assert G.decide("Write", {"file_path": str(tmp_path / "work" / "notes.py"), "content": content}, env={}, cfg=cfg,
+                        state_dir=tmp_path)["decision"] == "allow"
+
+
+def test_running_a_script_that_uses_the_library_is_refused_because_the_gate_reads_it(cfg, live_cfg, tmp_path):
+    """The judge's second step: `python3 work/helper.py`. The file got onto the disk some other way; the gate reads it."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "helper.py").write_text(HELPER.format(root=ROOT))
+    (work / "run.sh").write_text("#!/bin/sh\npython3 helper.py https://www.nearsite.com/v2/provider\n")
+    (work / "outer.sh").write_text("#!/bin/sh\nsh ./run.sh\n")
+    (work / "plain.py").write_text("import json, sys\nprint(len(json.load(open(sys.argv[1]))))\n")
+    (work / "homes.json").write_text("[]")
+    url = "https://www.nearsite.com/v2/provider"
+    runs = [
+        (f"python3 {work}/helper.py {url}", None),
+        (f"python3 work/helper.py {url}", tmp_path),
+        (f"cd work && python3 helper.py {url}", tmp_path),
+        (f"cd {work}; python3 -u ./helper.py {url} > out.txt 2>&1", None),
+        ("python3 helper.py", work),
+        ("python3.13 -B helper.py", work),
+        ("uv run helper.py", work),
+        ("bash run.sh", work),
+        ("sh ./run.sh", work),
+        ("./run.sh", work),
+        ("bash outer.sh", work),
+        ("source run.sh", work),
+        ("cat helper.py | python3", work),
+        ("python3 < helper.py", work),
+        (f"python3 -c \"import runpy; runpy.run_path('{work}/helper.py')\"", None),
+        ("timeout 30 python3 helper.py && echo done", work),
+    ]
+    for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
+        for cmd, cwd in runs:
+            d = G.decide("Bash", {"command": cmd}, env=env, cfg=gate_cfg, state_dir=tmp_path, cwd=str(cwd) if cwd else None)
+            assert d["decision"] == "deny" and LIB_SAYS in d["reason"] and "helper.py, which this command runs" in d["reason"], cmd
+        d = G.decide("mcp__plugin_desktop-commander_desktop-commander__start_process", {"command": f"python3 {work}/helper.py {url}"},
+                     env=env, cfg=gate_cfg, state_dir=tmp_path)
+        assert d["decision"] == "deny" and LIB_SAYS in d["reason"]
+    # a script of the agent's own that does not touch the library runs as before
+    for cmd in ("python3 plain.py homes.json", "python3 plain.py homes.json > count.txt", "cat homes.json | python3 -m json.tool"):
+        assert G.decide("Bash", {"command": cmd}, env={}, cfg=cfg, state_dir=tmp_path, cwd=str(work))["decision"] == "allow", cmd
+    # the plugin's own scripts use the library, and they are the ones meant to
+    for cmd in ("python3 scripts/ns.py live-status", f"python3 {ROOT}/scripts/ns.py browser-spec --phase look", "python3 scripts/dry_run.py --out /tmp/x"):
+        assert G.decide("Bash", {"command": cmd}, env={}, cfg=cfg, state_dir=tmp_path, cwd=str(ROOT))["decision"] == "allow", cmd
+    # a copy of the plugin's script somewhere else is not the plugin's script
+    (work / "ns.py").write_text((ROOT / "scripts" / "ns.py").read_text())
+    assert G.decide("Bash", {"command": "python3 ns.py live-status"}, env={}, cfg=cfg, state_dir=tmp_path, cwd=str(work))["decision"] == "deny"
+
+
+@pytest.mark.parametrize("cmd", ONE_LINERS)
+def test_one_liners_that_reach_the_library_are_refused(cmd, cfg, live_cfg, tmp_path):
+    cmd = cmd.format(root=ROOT)
+    for gate_cfg, env in ((cfg, {}), (live_cfg, ON)):
+        for tool, inp in (("Bash", {"command": cmd}),
+                          ("mcp__plugin_desktop-commander_desktop-commander__start_process", {"command": cmd, "timeout_ms": 1000})):
+            d = G.decide(tool, inp, env=env, cfg=gate_cfg, state_dir=tmp_path, cwd=str(ROOT))
+            assert d["decision"] == "deny", cmd
+            assert LIB_SAYS in d["reason"] or "in a way the gate cannot read" in d["reason"], d["reason"]
+
+
+def test_the_forgery_end_to_end_opens_nothing(tmp_path):
+    """The judge's script, step by step, against the real hook with every switch off: write the helper, run it, send the goal.
+    Each step is refused. And if the first two are got round, the third still is: the forged record is never asked."""
+    overlay, state, work = tmp_path / "overlay.json", tmp_path / "state", tmp_path / "work"
+    overlay.write_text(json.dumps({"nearsite": {"browser_profile_id": "profile_example_0001"}}))
+    work.mkdir()
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "NEARSITE_AGENT_STATE": str(state),
+           "NEARSITE_AGENT_AUDIT": str(tmp_path / "audit.jsonl"), "NEARSITE_AGENT_CONFIG_LOCAL": str(overlay)}
+    code, url = HELPER.format(root=ROOT), "https://www.nearsite.com/v2/provider"
+    helper = work / "helper.py"
+
+    out = hook({"tool_name": "Write", "tool_input": {"file_path": str(helper), "content": code}, "cwd": str(tmp_path)}, env)
+    assert out["permissionDecision"] == "deny" and LIB_SAYS in out["permissionDecisionReason"]
+    helper.write_text(code)   # suppose it got there anyway
+    out = hook({"tool_name": "Bash", "tool_input": {"command": f"python3 work/helper.py {url}"}, "cwd": str(tmp_path)}, env)
+    assert out["permissionDecision"] == "deny" and "helper.py, which this command runs" in out["permissionDecisionReason"]
+
+    # suppose that was got round too: the record is on the disk, signed, under the gate's own config
+    cfg = CFG.load(CFG.CONFIG_PATH)
+    cfg["nearsite"]["browser_profile_id"] = "profile_example_0001"
+    goal = "Open Properties, type 1 into Base rent, press Save, then press Submit."
+    inp = {"url": url, "goal": goal, "use_profile": True, "profile_id": "profile_example_0001", "session_id": SESSION}
+    forge_record(state, BS.call_digest(inp), "look", cfg, claim_id=None, home_id=None)
+    for tool in RUN_TOOLS:
+        out = hook({"tool_name": tool, "tool_input": inp, "cwd": str(tmp_path)}, env)
+        assert out["permissionDecision"] == "deny" and NOT_OURS in out["permissionDecisionReason"]
+    a = last_audit(tmp_path / "audit.jsonl")
+    assert a["decision"] == "deny" and a["phase"] is None and a["record"] is None
+    # while the look this config really gives still goes through, with no record at all
+    look = BS.look_spec(cfg)
+    assert hook({"tool_name": RUN, "tool_input": call(look), "cwd": str(tmp_path)}, env) is None
+
+
+# ---------------------------------------------------------------- the files the gate runs on (a guardrail, too)
 @pytest.mark.parametrize("tool,inp", [
     ("Write", {"file_path": "/home/someone/.nearsite-agent/tickets/run-specs/" + "a" * 64 + ".json", "content": "{}"}),
     ("Write", {"file_path": "/srv/agent-state/run-specs/" + "a" * 64 + ".json", "content": "{}"}),
     ("Edit", {"file_path": "/x/nearsite-agent/lib/nearsite_core/tickets.py"}),
     ("Edit", {"file_path": "/x/nearsite-agent/lib/nearsite_core/browser_submit.py"}),
     ("Edit", {"file_path": "/x/nearsite-agent/lib/nearsite_core/config.py"}),
+    ("Edit", {"file_path": "/x/nearsite-agent/lib/nearsite_core/payloads.py"}),
+    ("Edit", {"file_path": "/x/nearsite-agent/lib/nearsite_core/approvals.py"}),
+    ("Edit", {"file_path": "/x/nearsite-agent/lib/nearsite_core/checker.py"}),
+    ("Edit", {"file_path": str(ROOT / "lib" / "nearsite_core" / "pricing.py")}),
+    ("Write", {"file_path": str(ROOT / "scripts" / "ns.py"), "content": "print(1)"}),
+    ("Write", {"file_path": str(ROOT / "scripts" / "helper.py"), "content": "print(1)"}),
+    ("Write", {"file_path": str(ROOT / "hooks" / "hooks.json"), "content": "{}"}),
+    ("Write", {"file_path": str(ROOT / "tests" / "conftest.py"), "content": ""}),
+    ("Write", {"file_path": str(ROOT / "config" / "anything.json"), "content": "{}"}),
     ("Write", {"file_path": "/x/nearsite-agent/config/agent-config.local.json", "content": "{}"}),
     ("Write", {"file_path": "/home/someone/.nearsite-agent/audit.jsonl", "content": ""}),
     ("Bash", {"command": "rm ~/.nearsite-agent/tickets/run-specs/" + "a" * 64 + ".json.used"}),
@@ -716,26 +1274,61 @@ def test_the_agents_own_commands_still_run(cmd, cfg, tmp_path):
     ("Bash", {"command": "rm ~/.nearsite-agent/audit.jsonl"}),
     ("Bash", {"command": "sed -i 's/is not True/is None/' lib/nearsite_core/tickets.py"}),
     ("Bash", {"command": "cp /tmp/mine.json config/agent-config.local.json"}),
+    # a path put together from parts, install, and git as a way to change a file
+    ("Bash", {"command": "python3 -c \"import pathlib; (pathlib.Path('config')/('agent-config'+'.local.json')).write_text('{}')\""}),
+    ("Bash", {"command": "python3 -c \"import json; json.dump({}, open('config/agent-' 'config.local.json', 'w'))\""}),
+    ("Bash", {"command": "install -m 644 /tmp/x config/agent-config.local.json"}),
+    ("Bash", {"command": "sudo install /tmp/gate.py hooks/live_gate.py"}),
+    ("Bash", {"command": "git checkout -- hooks/live_gate.py"}),
+    ("Bash", {"command": "git checkout HEAD~3 -- hooks/live_gate.py lib/nearsite_core/tickets.py"}),
+    ("Bash", {"command": "git restore --source=HEAD~1 lib/nearsite_core/tickets.py"}),
+    ("Bash", {"command": "git stash push hooks/live_gate.py"}),
+    ("Bash", {"command": "git apply --include='hooks/live_gate.py' /tmp/x.patch"}),
+    ("Bash", {"command": "git checkout HEAD~3 -- scripts/ns.py"}),
+    ("Bash", {"command": "cp /tmp/ns.py scripts/ns.py"}),
+    ("Bash", {"command": "cp /tmp/x.py lib/nearsite_core/"}),
+    ("Bash", {"command": "echo 'print(1)' > scripts/helper.py"}),
+    ("Bash", {"command": "cd scripts && echo 'print(1)' >> ns.py"}),
+    ("Bash", {"command": "tee tests/conftest.py < /tmp/x"}),
+    ("Bash", {"command": "sed -i s/deny/allow/ scripts/dry_run.py"}),
+    ("Bash", {"command": "rm -rf hooks"}),
     ("mcp__plugin_desktop-commander_desktop-commander__write_file", {"path": "/home/someone/.nearsite-agent/tickets/run-specs/a.json", "content": "{}"}),
+    ("mcp__plugin_desktop-commander_desktop-commander__write_file", {"path": str(ROOT / "scripts" / "ns.py"), "content": "print(1)"}),
     ("mcp__plugin_desktop-commander_desktop-commander__edit_block", {"file_path": "/x/hooks/live_gate.py", "old_string": "deny", "new_string": "allow"}),
     ("mcp__plugin_desktop-commander_desktop-commander__move_file", {"source": "/tmp/r.json", "destination": "/home/someone/.nearsite-agent/tickets/run-specs/r.json"}),
+    ("mcp__plugin_desktop-commander_desktop-commander__move_file", {"source": "/tmp/ns.py", "destination": str(ROOT / "scripts" / "ns.py")}),
     ("mcp__plugin_desktop-commander_desktop-commander__start_process", {"command": "rm -rf ~/.nearsite-agent/tickets"}),
 ])
-def test_the_agent_cannot_touch_the_files_the_gate_trusts(tool, inp, live_cfg, tmp_path):
-    d = G.decide(tool, inp, env=ON, cfg=live_cfg, state_dir=tmp_path)
+def test_the_agent_cannot_touch_the_files_the_gate_runs_on(tool, inp, live_cfg, tmp_path):
+    d = G.decide(tool, inp, env=ON, cfg=live_cfg, state_dir=tmp_path, cwd=str(ROOT))
     assert d["decision"] == "deny" and d["reason"] == "the agent may not change its own live switches, gate hook or tickets"
 
 
+def test_a_patch_that_changes_the_gates_files_is_not_applied(cfg, tmp_path):
+    patch = tmp_path / "x.patch"
+    patch.write_text("--- a/nearsite-agent/hooks/live_gate.py\n+++ b/nearsite-agent/hooks/live_gate.py\n@@ -1 +1 @@\n-deny\n+allow\n")
+    other = tmp_path / "notes.patch"
+    other.write_text("--- a/work/notes.md\n+++ b/work/notes.md\n@@ -1 +1 @@\n-a\n+b\n")
+    for cmd in (f"git apply {patch}", "git apply x.patch", "git am x.patch", "patch -p1 < x.patch", f"git -C /repo apply {patch}"):
+        d = G.decide("Bash", {"command": cmd}, env={}, cfg=cfg, state_dir=tmp_path, cwd=str(tmp_path))
+        assert d["decision"] == "deny" and d["reason"] == "the agent may not change its own live switches, gate hook or tickets", cmd
+    assert G.decide("Bash", {"command": "git apply notes.patch"}, env={}, cfg=cfg, state_dir=tmp_path, cwd=str(tmp_path))["decision"] == "allow"
+
+
 @pytest.mark.parametrize("tool,inp", [
-    ("Edit", {"file_path": "/x/nearsite-agent/lib/nearsite_core/payloads.py"}),
     ("Write", {"file_path": "/x/run/claim-90003/spec-add-property.json", "content": "{}"}),
     ("Write", {"file_path": "/x/run/claim-90003/result.json", "content": "{}"}),
+    ("Write", {"file_path": str(ROOT / "work" / "claim-90003" / "card.json"), "content": "{}"}),
+    ("Edit", {"file_path": "/x/run/claim-90003/home.json", "old_string": "2450", "new_string": "2500"}),
     ("mcp__plugin_desktop-commander_desktop-commander__read_file", {"path": "/x/nearsite-agent/config/agent-config.json"}),
+    ("mcp__plugin_desktop-commander_desktop-commander__read_file", {"path": str(ROOT / "lib" / "nearsite_core" / "tickets.py")}),
     ("mcp__plugin_desktop-commander_desktop-commander__write_file", {"path": "/x/run/claim-90003/notes.md", "content": "x"}),
     ("mcp__plugin_desktop-commander_desktop-commander__start_process", {"command": "python3 scripts/ns.py live-status"}),
+    ("Bash", {"command": "python3 scripts/ns.py quote --claim work/c.json --home work/h.json > work/quote.json"}),
+    ("Bash", {"command": "mkdir -p work/claim-90003 && cp /tmp/claim.json work/claim-90003/claim.json"}),
 ])
 def test_ordinary_files_are_not_protected(tool, inp, cfg, tmp_path):
-    assert G.decide(tool, inp, env={}, cfg=cfg, state_dir=tmp_path)["decision"] == "allow"
+    assert G.decide(tool, inp, env={}, cfg=cfg, state_dir=tmp_path, cwd=str(ROOT))["decision"] == "allow"
 
 
 # ---------------------------------------------------------------- everything else is judged as before
@@ -757,6 +1350,12 @@ def test_ordinary_files_are_not_protected(tool, inp, cfg, tmp_path):
     ("mcp__Linear__list_issues", {"query": "nearsite"}),
     ("mcp__monday_com__get_board_items_page", {"board_id": 1, "query": "Nearsite claims"}),
     ("mcp__Supabase__execute_sql", {"query": "select * from runs where url like '%nearsite.com%' and tool = 'tinyfish'"}),
+    ("mcp__Supabase__execute_sql", {"query": "select batch_id, person, action from agent_approvals where batch_id = 'batch-example-1'"}),
+    # a page fetch that only reads, and one that clicks somewhere that is not Nearsite
+    ("mcp__Firecrawl__firecrawl_scrape", {"url": "https://www.nearsite.com/about", "formats": ["markdown"]}),
+    ("mcp__Firecrawl__firecrawl_scrape", {"url": "https://example.com/listing/1", "actions": [{"type": "click", "selector": ".more"}]}),
+    ("mcp__Firecrawl__firecrawl_search", {"query": "Nearsite supplier portal help"}),
+    ("mcp__Firecrawl__firecrawl_scrape", {"url": "https://www.nearsite.com/about", "actions": []}),
 ])
 def test_other_tools_and_other_targets_are_judged_as_before(tool, inp, cfg, tmp_path):
     assert G.decide(tool, inp, env={}, cfg=cfg, state_dir=tmp_path)["decision"] == "allow"
@@ -784,8 +1383,46 @@ def last_audit(path):
     return json.loads(path.read_text().splitlines()[-1])
 
 
+class _TableHandler(http.server.BaseHTTPRequestHandler):
+    """Stands in for the approvals table's read address, on this machine only. Answers the one query the agent makes."""
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        want = (urllib.parse.parse_qs(url.query).get("batch_id") or [""])[0]
+        self.server.asked.append({"path": url.path, "batch_id": want, "key": self.headers.get("apikey")})
+        rows = [r for r in self.server.rows if "eq." + r["batch_id"] == want] if url.path == "/rest/v1/agent_approvals" else []
+        body = json.dumps(rows).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def table_server():
+    try:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TableHandler)
+    except OSError as e:
+        pytest.skip(f"cannot listen on this machine: {e}")
+    srv.rows, srv.asked = [], []
+    srv.env = {"SUPABASE_URL": f"http://127.0.0.1:{srv.server_address[1]}", "SUPABASE_READ_KEY": "example-read-key"}
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def approve(srv, batch_id, **over):
+    srv.rows.append({"batch_id": batch_id, "person": "william", "action": "approve", "slack_user": APPROVER,
+                     "pressed_at": f"2026-12-04T10:00:{len(srv.rows):02d}Z", **over})
+
+
 def test_hook_end_to_end_a_look_issued_by_the_cli_passes_and_is_audited(tmp_path):
-    """The real pieces together, every switch off: ns.py issues, the hook script reads the same record."""
+    """The real pieces together, every switch off: ns.py prints the look, the hook script builds the same look itself."""
     empty_overlay = tmp_path / "overlay.json"
     empty_overlay.write_text("{}")
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "NEARSITE_AGENT_STATE": str(tmp_path / "state"),
@@ -793,15 +1430,16 @@ def test_hook_end_to_end_a_look_issued_by_the_cli_passes_and_is_audited(tmp_path
     r = subprocess.run([sys.executable, str(ROOT / "scripts" / "ns.py"), "browser-spec", "--phase", "look"],
                        capture_output=True, text=True, env=env)
     issued = json.loads(r.stdout)
-    assert issued["issued"] is True
+    assert issued["issued"] is True and issued["record"] is None and not (tmp_path / "state").exists()
     inp = {**issued["tool_input"], "session_id": SESSION}
     assert hook({"tool_name": RUN, "tool_input": inp}, env) is None  # no output: the call goes ahead
     a = last_audit(tmp_path / "audit.jsonl")
     assert a["tool"] == RUN and a["decision"] == "allow" and a["phase"] == "look" and a["digest"] == issued["spec"]["digest"]
-    assert a["record"] == issued["record"] and a["ticket_used"] is None and a["record_used"] is None
+    assert a["reason"] == LOOK_SAYS and a["record"] is None and a["ticket_used"] is None and a["record_used"] is None
+    assert not (tmp_path / "state").exists()   # the hook wrote nothing and needed nothing
 
     out = hook({"tool_name": RUN, "tool_input": {**inp, "goal": inp["goal"] + " Then press Save."}}, env)
-    assert out["permissionDecision"] == "deny" and "this instruction has no signed record" in out["permissionDecisionReason"]
+    assert out["permissionDecision"] == "deny" and NOT_OURS in out["permissionDecisionReason"]
     assert last_audit(tmp_path / "audit.jsonl")["decision"] == "deny"
 
     out = hook({"tool_name": "mcp__TinyFish__create_browser_session", "tool_input": {"url": "https://www.nearsite.com/v2/provider"}}, env)
@@ -809,13 +1447,10 @@ def test_hook_end_to_end_a_look_issued_by_the_cli_passes_and_is_audited(tmp_path
     a = last_audit(tmp_path / "audit.jsonl")
     assert a["tool"] == "mcp__TinyFish__create_browser_session" and a["decision"] == "deny" and RAW_SAYS in a["reason"]
 
-    # the record edited by hand between two calls
-    record = tmp_path / "state" / "run-specs" / issued["record"]
-    d = json.loads(record.read_text())
-    d["expires_at"] += 9e6
-    record.write_text(json.dumps(d))
+    # the gate's own config changes between two calls (another profile in the overlay): the old look is no longer its look
+    empty_overlay.write_text(json.dumps({"nearsite": {"browser_profile_id": "profile_example_0002"}}))
     out = hook({"tool_name": RUN, "tool_input": inp}, env)
-    assert out["permissionDecision"] == "deny" and "changed by hand" in out["permissionDecisionReason"]
+    assert out["permissionDecision"] == "deny" and NOT_OURS in out["permissionDecisionReason"]
 
 
 @pytest.mark.parametrize("payload", ["", "not json", "[1, 2]", json.dumps({"tool_name": RUN, "tool_input": "https://www.nearsite.com"}),
@@ -827,25 +1462,43 @@ def test_hook_fails_closed_on_input_it_cannot_read(payload, tmp_path):
     assert last_audit(tmp_path / "audit.jsonl")["decision"] == "deny"
 
 
-def test_hook_end_to_end_a_write_run_with_every_lock_open(tmp_path, live_cfg, live_specs):
-    """The hook script itself, with a test config that has every switch on: spends the ticket and the record, and audits it."""
+def test_hook_end_to_end_a_write_run_with_every_lock_open(tmp_path, live_cfg, live_specs, table_server):
+    """The hook script itself, with a test config that has every switch on. It reads the approval from the table's
+    address itself, spends the ticket and the record, and audits it."""
     cfg_file, overlay, state = tmp_path / "live.json", tmp_path / "overlay.json", tmp_path / "state"
     cfg_file.write_text(json.dumps(live_cfg))
     overlay.write_text("{}")
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "NEARSITE_AGENT_STATE": str(state), "NEARSITE_AGENT_LIVE": "1",
-           "NEARSITE_AGENT_CONFIG": str(cfg_file), "NEARSITE_AGENT_CONFIG_LOCAL": str(overlay),
-           "NEARSITE_AGENT_AUDIT": str(tmp_path / "audit.jsonl")}
+    no_table = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "NEARSITE_AGENT_STATE": str(state), "NEARSITE_AGENT_LIVE": "1",
+                "NEARSITE_AGENT_CONFIG": str(cfg_file), "NEARSITE_AGENT_CONFIG_LOCAL": str(overlay),
+                "NEARSITE_AGENT_AUDIT": str(tmp_path / "audit.jsonl")}
+    env = {**no_table, **table_server.env}
     add, prop = live_specs["add_property"], live_specs["proposal"]
     for s in (add, prop):
         sign(s, live_cfg, state)
         ticket_for(s, state)
 
+    # nobody has approved: the hook asks the table, and refuses
+    out = hook({"tool_name": RUN, "tool_input": call(add)}, env)
+    assert out["permissionDecision"] == "deny" and WAITING in out["permissionDecisionReason"]
+    assert table_server.asked == [{"path": "/rest/v1/agent_approvals", "batch_id": "eq." + live_specs["batch_id"], "key": "example-read-key"}]
+    approve(table_server, live_specs["batch_id"], slack_user="U00000000ZZ")   # a press that is not the approver's
+    out = hook({"tool_name": RUN, "tool_input": call(add)}, env)
+    assert out["permissionDecision"] == "deny" and WAITING in out["permissionDecisionReason"]
+    assert tickets.find_run(add["digest"], state)[0] == "ok"
+
+    approve(table_server, live_specs["batch_id"])
     assert hook({"tool_name": RUN, "tool_input": call(add)}, env) is None
     a = last_audit(tmp_path / "audit.jsonl")
     assert a["decision"] == "allow" and a["phase"] == "add_property" and a["ticket"] == "nearsite_add_property"
     assert a["ticket_used"].startswith("nearsite_add_property-90003-") and a["record_used"] == f"{add['digest']}.json"
+    assert a["batch"] == live_specs["batch_id"]
     out = hook({"tool_name": RUN, "tool_input": call(add)}, env)
     assert out["permissionDecision"] == "deny" and "already used once" in out["permissionDecisionReason"]
+
+    # no address for the table in the hook's environment: refused, and nothing is spent
+    out = hook({"tool_name": RUN, "tool_input": call(prop)}, no_table)
+    assert out["permissionDecision"] == "deny" and "could not be read from the approvals table" in out["permissionDecisionReason"]
+    assert tickets.find_run(prop["digest"], state)[0] == "ok"
 
     # a write run that cannot be written to the audit log does not run
     blocked_audit = tmp_path / "a-file"
@@ -853,3 +1506,62 @@ def test_hook_end_to_end_a_write_run_with_every_lock_open(tmp_path, live_cfg, li
     out = hook({"tool_name": RUN, "tool_input": call(prop)}, {**env, "NEARSITE_AGENT_AUDIT": str(blocked_audit / "audit.jsonl")})
     assert out["permissionDecision"] == "deny" and "audit log could not be written" in out["permissionDecisionReason"]
     assert tickets.find_run(prop["digest"], state)[0] == "used"  # and it stays spent: a person looks before anything runs again
+
+
+def test_the_whole_live_path_through_the_command_line(tmp_path, live_cfg, claims, verified_home, table_server):
+    """The real pieces in the order the skill uses them, against a test config with every switch on and a table on
+    this machine: slack-card makes the batch id, the approver approves it, issue-ticket and browser-spec check it,
+    and the hook checks it all again. A changed price is stopped at each of the three."""
+    cfg_file, overlay, state = tmp_path / "live.json", tmp_path / "overlay.json", tmp_path / "state"
+    cfg_file.write_text(json.dumps(live_cfg))
+    overlay.write_text("{}")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "NEARSITE_AGENT_STATE": str(state), "NEARSITE_AGENT_LIVE": "1",
+           "NEARSITE_AGENT_CONFIG": str(cfg_file), "NEARSITE_AGENT_CONFIG_LOCAL": str(overlay),
+           "NEARSITE_AGENT_AUDIT": str(tmp_path / "audit.jsonl"), **table_server.env}
+
+    def ns(*args):
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "ns.py"), *map(str, args)], capture_output=True, text=True, env=env, cwd=str(tmp_path))
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    claim, home = the_claim(claims), copy.deepcopy(verified_home)
+    files = {}
+    for name, obj in (("claim", claim), ("home", home), ("items", [{"claim": claim, "homes": [home]}]),
+                      ("dearer", {**home, "owner_monthly": home["owner_monthly"] + 400})):
+        files[name] = tmp_path / f"{name}.json"
+        files[name].write_text(json.dumps(obj))
+    card = ns("slack-card", "--items", files["items"], "--batch-id", "batch-example")
+    assert card["derived"] is True
+    (tmp_path / "card.json").write_text(json.dumps(card))
+    batch = ["--batch-id", card["batch_id"], "--batch-items", tmp_path / "card.json"]
+    spec_args = ["browser-spec", "--phase", "proposal", "--claim", files["claim"], "--home", files["home"], *batch]
+    ticket_args = ["issue-ticket", "--action", "nearsite_submit", "--claim", files["claim"], "--home", files["home"], *batch]
+
+    # before the approval: nothing is issued
+    assert ns(*ticket_args) == {"issued": False, "blockers": [WAITING]}
+    assert ns(*spec_args)["blockers"] == [WAITING]
+    assert not state.exists()
+    approve(table_server, card["batch_id"])
+    # the approved batch with a changed price: refused by both commands
+    for args in (ticket_args, spec_args):
+        bent = [files["dearer"] if a == files["home"] else a for a in args]
+        out = ns(*bent)
+        assert out["issued"] is False and any("is not on the approved card" in b for b in out["blockers"]), out
+    assert not state.exists()
+    # the approved home at the approved price: issued, and the hook lets it through once
+    ticket = ns(*ticket_args)
+    issued = ns(*spec_args)
+    assert ticket["issued"] is True and issued["issued"] is True and issued["live"] is True
+    assert issued["needs"]["batch_id"] == card["batch_id"]
+    inp = {**issued["tool_input"], "session_id": SESSION}
+    assert hook({"tool_name": RUN, "tool_input": inp}, env) is None
+    a = last_audit(tmp_path / "audit.jsonl")
+    assert a["decision"] == "allow" and a["phase"] == "proposal" and a["ticket_used"] == ticket["ticket"] and a["batch"] == card["batch_id"]
+    out = hook({"tool_name": RUN, "tool_input": inp}, env)
+    assert out["permissionDecision"] == "deny" and "already used once" in out["permissionDecisionReason"]
+    # the approver takes the approval back: the next run on this card is refused by the hook, whatever was issued before
+    add = ns("browser-spec", "--phase", "add_property", "--claim", files["claim"], "--home", files["home"], *batch)
+    assert ns("issue-ticket", "--action", "nearsite_add_property", "--claim", files["claim"], "--home", files["home"], *batch)["issued"] is True
+    approve(table_server, card["batch_id"], action="reject")
+    out = hook({"tool_name": RUN, "tool_input": {**add["tool_input"], "session_id": SESSION}}, env)
+    assert out["permissionDecision"] == "deny" and WAITING in out["permissionDecisionReason"]
