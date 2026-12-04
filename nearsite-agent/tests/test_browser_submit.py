@@ -1,4 +1,5 @@
-"""Nearsite submit through the automated browser: run specs, the plan, the signed records, the result check.
+"""Nearsite submit through the automated browser: run specs, the plan, the single-use records,
+what one approval covers, the result check.
 
 Nothing here opens a browser or reaches Nearsite. A run is a dictionary; a result is a dictionary.
 The gate's side of the same design is in test_gate.py.
@@ -9,12 +10,14 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from nearsite_core import approvals as A
 from nearsite_core import browser_submit as BS
-from nearsite_core import config, payloads, pricing, tickets
+from nearsite_core import checker, config, payloads, pricing, slack_card, tickets
 
 ROOT = Path(__file__).resolve().parents[1]
 NS = str(ROOT / "scripts" / "ns.py")
@@ -379,24 +382,35 @@ def test_a_plan_issues_nothing(cfg, claim, home, tmp_path):
     assert not (tmp_path / tickets.RUN_DIR_NAME).exists()
 
 
-# ---------------------------------------------------------------- B3: signed, single-use records
-def test_issue_writes_a_signed_record_that_holds_no_instruction(specs, tmp_path):
+# ---------------------------------------------------------------- B3: single-use records (no record is the authority)
+@pytest.fixture
+def inputs(claim, home):
+    """What a run that saves or submits is issued for. No approval batch: these runs are issued with the switches off."""
+    return BS.run_inputs(claim, home)
+
+
+def test_issue_writes_a_record_of_what_the_run_is_for_and_no_instruction(specs, inputs, tmp_path):
     s = specs["add_property"]
-    p = BS.issue(s, checker_passed=True, live=True, ttl_minutes=120, state_dir=tmp_path)
+    p = BS.issue(s, checker_passed=True, live=True, ttl_minutes=120, state_dir=tmp_path, inputs=inputs)
     assert p == tmp_path / "run-specs" / f"{s['digest']}.json"
     rec = json.loads(p.read_text())
     assert rec["digest"] == s["digest"] and rec["phase"] == "add_property" and rec["action"] == "nearsite_add_property"
     assert rec["claim_id"] == "90003" and rec["home_id"] == "9900000140" and rec["live"] is True and rec["used"] is False
-    assert rec["sig"] and "goal" not in rec and "123 Example Pine Ct" not in p.read_text()
+    # it says which claim and home the run is for (the gate builds the instruction again from these) ...
+    assert rec["inputs"]["claim"]["nearsite_claim_id"] == "90003" and rec["inputs"]["home"]["home_id"] == "9900000140"
+    assert rec["inputs"]["batch_id"] is None and rec["inputs"]["batch_items"] is None
+    # ... and holds no instruction: nothing in it is sent to the browser
+    assert rec["sig"] and "goal" not in rec and "Rules for this run" not in p.read_text()
+    assert p.stat().st_mode & 0o077 == 0  # the claim and the home are in it: for this user only
     status, found = tickets.find_run(s["digest"], tmp_path)
     assert status == "ok" and found == rec
     assert tickets.find_run("0" * 64, tmp_path) == ("none", None)
     assert tickets.find_run("../../etc/passwd", tmp_path) == ("none", None)
 
 
-def test_a_record_carries_the_mark_of_the_config_it_was_issued_under(specs, cfg, tmp_path):
+def test_a_record_is_issued_only_for_the_claim_and_home_that_give_its_spec(specs, cfg, claim, home, inputs, tmp_path):
     s = specs["proposal"]
-    rec = json.loads(BS.issue(s, True, True, 120, tmp_path, cfg=cfg).read_text())
+    rec = json.loads(BS.issue(s, True, True, 120, tmp_path, cfg=cfg, inputs=inputs).read_text())
     assert rec["config"] == config.fingerprint(cfg) and re.fullmatch(r"[0-9a-f]{16}", rec["config"])
     assert config.fingerprint(dict(reversed(list(cfg.items())))) == config.fingerprint(cfg)  # the same values in another order
     for change in (lambda c: c["approvals"].update(nearsite_required=[]), lambda c: c["live"].update(master=True),
@@ -405,36 +419,43 @@ def test_a_record_carries_the_mark_of_the_config_it_was_issued_under(specs, cfg,
         other = copy.deepcopy(cfg)
         change(other)
         assert config.fingerprint(other) != config.fingerprint(cfg)
-    # without a config there is no mark (and the gate opens for no such record: see test_gate.py)
-    look = specs["look"]
-    assert json.loads(BS.issue(look, False, False, 120, tmp_path).read_text())["config"] is None
-    # a spec is signed only under the config it was built from
+    add = specs["add_property"]
+    # without a config there is no mark (the mark is kept for the audit trail; the gate decides nothing by it)
+    assert json.loads(BS.issue(add, True, False, 120, tmp_path, inputs=inputs).read_text())["config"] is None
+    # a spec is issued only under the config it was built from
     for change in (lambda c: c["nearsite"].update(browser_profile_id="another_profile"),
                    lambda c: c["nearsite"].update(base_url="https://www.nearsite.com/v2/other")):
         other = copy.deepcopy(cfg)
         change(other)
         with pytest.raises(BS.SpecError, match="not built from this config"):
-            BS.issue(look, False, False, 120, tmp_path, cfg=other)
+            BS.issue(add, True, False, 120, tmp_path, cfg=other, inputs=inputs)
+    # ... and only for the claim and home that give exactly this spec
+    with pytest.raises(BS.SpecError, match="issued for a claim and a home"):
+        BS.issue(add, True, False, 120, tmp_path, cfg=cfg)
+    another_home = BS.run_inputs(claim, {**home, "address": "1 Example Oak St, Exampleburg, TX 77991"})
+    with pytest.raises(BS.SpecError, match="not what this claim and home give"):
+        BS.issue(add, True, False, 120, tmp_path, cfg=cfg, inputs=another_home)
+    # a look has no record at all: the gate builds a look itself
+    with pytest.raises(BS.SpecError, match="A look has no record"):
+        BS.issue(specs["look"], False, False, 120, tmp_path, cfg=cfg)
+    with pytest.raises(ValueError, match="a look has no record"):
+        tickets.issue_run(specs["look"]["digest"], "look", None, None, False, False, 120, tmp_path)
+    assert tickets.find_run(specs["look"]["digest"], tmp_path) == ("none", None)
 
 
-def test_a_write_record_needs_the_checker_and_is_used_once_for_good(specs, tmp_path):
+def test_a_write_record_needs_the_checker_and_is_used_once_for_good(specs, inputs, tmp_path):
     for phase in ("add_property", "proposal"):
         s = specs[phase]
         with pytest.raises(PermissionError, match="checker did not pass"):
-            BS.issue(s, checker_passed=False, live=True, ttl_minutes=120, state_dir=tmp_path)
+            BS.issue(s, checker_passed=False, live=True, ttl_minutes=120, state_dir=tmp_path, inputs=inputs)
         assert tickets.find_run(s["digest"], tmp_path)[0] == "none"
-        BS.issue(s, True, True, 120, tmp_path)
+        BS.issue(s, True, True, 120, tmp_path, inputs=inputs)
         assert tickets.consume_run(s["digest"], tmp_path) is True
         assert tickets.consume_run(s["digest"], tmp_path) is False  # the second caller never wins
         assert tickets.find_run(s["digest"], tmp_path)[0] == "used"
         with pytest.raises(PermissionError, match="already let through once"):
-            BS.issue(s, True, True, 120, tmp_path)  # the same run is not handed out again
+            BS.issue(s, True, True, 120, tmp_path, inputs=inputs)  # the same run is not handed out again
         assert tickets.find_run(s["digest"], tmp_path)[0] == "used"
-    # a look needs no checker and can be issued again and again
-    look = specs["look"]
-    BS.issue(look, False, False, 120, tmp_path)
-    BS.issue(look, False, False, 120, tmp_path)
-    assert tickets.find_run(look["digest"], tmp_path)[0] == "ok"
 
 
 @pytest.mark.parametrize("edit", [
@@ -442,22 +463,30 @@ def test_a_write_record_needs_the_checker_and_is_used_once_for_good(specs, tmp_p
     lambda d: d.update(live=True),                           # pretend it was issued live
     lambda d: d.update(expires_at=d["expires_at"] + 9e6),    # keep it alive longer
     lambda d: d.update(home_id="another-home"),
+    lambda d: d["inputs"]["home"].update(owner_monthly=1),   # another price
     lambda d: d.update(digest="f" * 64),
     lambda d: d.pop("sig"),
 ])
-def test_a_record_changed_by_hand_is_no_record(specs, tmp_path, edit):
+def test_a_record_changed_by_hand_is_no_record(specs, inputs, tmp_path, edit):
+    """The signature catches an edit made by mistake. It has no secret, so it is not what protects Nearsite:
+    a record edited and signed again is whole, and the gate still proves the run itself (test_gate.py)."""
     s = specs["add_property"]
-    p = BS.issue(s, True, False, 120, tmp_path)
+    p = BS.issue(s, True, False, 120, tmp_path, inputs=inputs)
     d = json.loads(p.read_text())
     edit(d)
     p.write_text(json.dumps(d, indent=1))
     assert tickets.find_run(s["digest"], tmp_path) == ("bad", None)
     assert tickets.consume_run(s["digest"], tmp_path) is False
+    # a record that says "look", signed again by a script: still no record, because a look has none
+    d = {**json.loads(BS.issue(specs["proposal"], True, False, 120, tmp_path, inputs=inputs).read_text()), "phase": "look", "action": None}
+    d["sig"] = tickets._sig(d)
+    tickets.run_path(specs["proposal"]["digest"], tmp_path).write_text(json.dumps(d))
+    assert tickets.find_run(specs["proposal"]["digest"], tmp_path) == ("none", None)
 
 
-def test_a_used_record_cannot_be_set_back_by_hand(specs, tmp_path):
+def test_a_used_record_cannot_be_set_back_by_hand(specs, inputs, tmp_path):
     s = specs["proposal"]
-    p = BS.issue(s, True, True, 120, tmp_path)
+    p = BS.issue(s, True, True, 120, tmp_path, inputs=inputs)
     fresh = p.read_text()
     assert tickets.consume_run(s["digest"], tmp_path)
     d = json.loads(p.read_text())
@@ -471,13 +500,207 @@ def test_a_used_record_cannot_be_set_back_by_hand(specs, tmp_path):
     assert tickets.find_run(s["digest"], tmp_path) == ("bad", None)
 
 
-def test_a_record_expires(specs, tmp_path):
-    s = specs["look"]
-    BS.issue(s, False, False, -1, tmp_path)
+def test_a_record_expires(specs, inputs, tmp_path):
+    s = specs["proposal"]
+    BS.issue(s, True, False, -1, tmp_path, inputs=inputs)
     assert tickets.find_run(s["digest"], tmp_path)[0] == "expired"
-    BS.issue(s, False, False, 120, tmp_path)
+    BS.issue(s, True, False, 120, tmp_path, inputs=inputs)
     assert tickets.find_run(s["digest"], tmp_path)[0] == "ok"
 
+
+# ---------------------------------------------------------------- what the gate asks of this module
+def test_a_look_is_known_by_building_it_again(cfg, claim, specs):
+    """A look trusts no record. The gate builds the look from its own config and compares digests:
+    nothing but a request number comes from the call."""
+    plain, for_claim = BS.look_spec(cfg), specs["look"]
+    assert plain["digest"] != for_claim["digest"]
+    assert [s["digest"] for s in BS.look_candidates(cfg, BS.tool_input(plain))] == [plain["digest"]]
+    assert [s["digest"] for s in BS.look_candidates(cfg, BS.tool_input(for_claim))] == [plain["digest"], for_claim["digest"]]
+    # whatever the call says, the candidates are only what this code builds
+    own = {"url": plain["url"], "goal": "Press Save on every property.", "use_profile": True, "profile_id": plain["profile_id"]}
+    assert [s["digest"] for s in BS.look_candidates(cfg, own)] == [plain["digest"]]
+    assert BS.call_digest(own) != plain["digest"]
+    for junk in ({}, {"goal": None}, {"goal": 7}, None):
+        assert [s["digest"] for s in BS.look_candidates(cfg, junk)] == [plain["digest"]]
+    # a request is named by digits only; anything else could not be read back out of a call, so no such look is built
+    for rid in ("abc", "90003-b", "9 0", "90003/../x"):
+        with pytest.raises(BS.SpecError):
+            BS.look_spec(cfg, {**claim, "nearsite_claim_id": rid})
+    page = f'"{cfg["nearsite"]["base_url"]}/proposals/create/housing/90003"'
+    assert page in for_claim["goal"]
+    for bent in (page.replace("/90003", "/90003/../../properties/1/delete"), page.replace("/90003", "/abc")):
+        call = {**BS.tool_input(for_claim), "goal": for_claim["goal"].replace(page, bent)}
+        assert BS.call_digest(call) not in [s["digest"] for s in BS.look_candidates(cfg, call)]
+    # two request numbers in one goal: the gate builds neither
+    two = {**BS.tool_input(for_claim), "goal": for_claim["goal"] + "\n- Proposal page [proposal_page]: " + page.replace("90003", "90001")}
+    assert [s["digest"] for s in BS.look_candidates(cfg, two)] == [plain["digest"]]
+    # a config with no Nearsite address builds no look
+    broken = copy.deepcopy(cfg)
+    broken["nearsite"]["base_url"] = "https://example.com"
+    assert BS.look_candidates(broken, BS.tool_input(plain)) == []
+
+
+def test_a_write_run_is_built_again_from_its_claim_and_home(cfg, claim, home, specs, inputs):
+    """The instruction that may run is the one this code builds from the claim and home, under the gate's own config."""
+    for phase in ("add_property", "proposal"):
+        assert BS.rebuild(phase, inputs, cfg)["digest"] == specs[phase]["digest"]
+        assert BS.rebuild(phase, json.loads(json.dumps(inputs)), cfg)["digest"] == specs[phase]["digest"]  # as read back from a record
+        moved = BS.run_inputs(claim, {**home, "address": "1 Example Oak St, Exampleburg, TX 77991"})
+        assert BS.rebuild(phase, moved, cfg)["digest"] != specs[phase]["digest"]
+        for bad in (None, {}, {"claim": claim}, {"claim": claim, "home": "x"}, {"claim": [], "home": home}):
+            with pytest.raises(BS.SpecError, match="does not say which claim and home"):
+                BS.rebuild(phase, bad, cfg)
+        with pytest.raises(BS.SpecError, match="not a Nearsite claim"):
+            BS.rebuild(phase, BS.run_inputs({**claim, "source": "email"}, home), cfg)
+        with pytest.raises(BS.SpecError):
+            BS.rebuild(phase, BS.run_inputs(claim, {"home_id": "9900000140"}), cfg)  # not a full home: a refusal, never a crash
+    with pytest.raises(BS.SpecError, match="Only a run that saves or submits"):
+        BS.rebuild("look", inputs, cfg)
+    dearer = BS.run_inputs(claim, {**home, "owner_monthly": home["owner_monthly"] + 300})
+    assert BS.rebuild("proposal", dearer, cfg)["digest"] != specs["proposal"]["digest"]
+
+
+# ---------------------------------------------------------------- what one approval covers
+def test_an_item_digest_covers_what_is_shown_and_what_is_submitted(cfg, claim, home):
+    claim = {**claim, "expires_at": None}
+    one = A.item(claim, home, cfg)
+    assert re.fullmatch(r"[0-9a-f]{64}", one["digest"]) and one["claim_id"] == "90003" and one["home_id"] == "9900000140"
+    assert one["digest"] == A.item_digest(claim, copy.deepcopy(home), cfg) == A.item_digest(json.loads(json.dumps(claim)), home, cfg)
+    assert one["shown"] == {"property_name": "123 Example Pine Ct", "rent_per_day": 168.65, "deposit": 1000.0, "fees": 1530.0,
+                            "available_from": "2026-11-30", "markup_monthly": 1800.0}
+    assert one["checker_passed"] is True and one["quote"] == pricing.quote(claim, home, cfg).to_dict()
+    changes = {
+        "the rent": ({}, {"owner_monthly": home["owner_monthly"] + 100}),
+        "the deposit": ({}, {"owner_deposit": 1500}),
+        "a fee": ({}, {"owner_clean": 350}),
+        "the address": ({}, {"address": "1 Example Oak St, Exampleburg, TX 77991"}),
+        "the home": ({}, {"home_id": "9900000141"}),
+        "the free-from date": ({}, {"available_from": "2026-12-01"}),
+        "the bedrooms": ({}, {"bedrooms": 4, "bed_sizes": ["King", "Queen", "Twin", "Twin"]}),
+        "the claim": ({"nearsite_claim_id": "90004"}, {}),
+        "the move-in date": ({"move_in": "2026-12-05"}, {}),
+        "the move-out date": ({"move_out": "2027-02-01"}, {}),
+        "what the checker says": ({}, {"verified": False}),
+    }
+    seen = {one["digest"]}
+    for what, (c, h) in changes.items():
+        d = A.item_digest({**claim, **c}, {**home, **h}, cfg)
+        assert d not in seen, what
+        seen.add(d)
+    # what is neither shown nor submitted does not change it: the same approval still covers the home
+    assert A.item_digest(claim, {**home, "messages_sent": 2, "call_attempts": 1, "landlord_name": "Someone Else"}, cfg) == one["digest"]
+    assert A.item_digest(claim, {**home, "owner_monthly": 2450.0, "bedrooms": 3.0}, cfg) == one["digest"]  # 2450 and 2450.0 are one price
+    # a price the caller writes down is not used: the engine works it out
+    assert A.item_digest(claim, {**home, "quote": {"quote_per_day": 1}}, cfg) == one["digest"]
+    for broken in ({}, {"home_id": "x"}, {**home, "home_id": None}):
+        with pytest.raises((KeyError, TypeError, ValueError)):
+            A.item(claim, broken, cfg)
+
+
+def test_a_batch_id_is_derived_from_its_item_digests(cfg, claim, home):
+    claim = {**claim, "expires_at": None}
+    a, b = A.item_digest(claim, home, cfg), A.item_digest(claim, {**home, "home_id": "9900000141"}, cfg)
+    bid = A.batch_id_for([a, b], "batch 2026-12-04 #1")
+    assert re.fullmatch(r"batch_2026-12-04__1-[0-9a-f]{40}", bid) and bid == A.batch_id_for([b, a, a], "batch 2026-12-04 #1")
+    assert A.batch_id_for([a]) != A.batch_id_for([a, b]) and A.batch_id_for([a]).startswith("batch-")
+    assert len("nearsite_approval:" + A.batch_id_for([a], "x" * 500)) < 255   # fits a Slack block id
+    for bad in ([], ["abc"], [a, None], [a.upper()]):
+        with pytest.raises(ValueError):
+            A.batch_id_for(bad)
+    # the list may come from a file: what slack-card printed, or a plain list
+    assert A.digests_of({"items": [{"claim_id": "90003", "home_id": "9900000140", "digest": a}]}) == [a]
+    assert A.digests_of({"digests": [a, b]}) == [a, b] and A.digests_of([a]) == [a]
+    for junk in (None, {}, [], "x", {"items": [{"digest": "abc"}]}, {"items": [a, 7]}, {"items": []}):
+        assert A.digests_of(junk) is None
+    # the approval covers this home only when its digest, worked out now, is on the list and the list hashes to the id
+    assert A.batch_problems(bid, [a, b], claim, home, cfg) == []
+    assert A.batch_problems(bid, [b, a], claim, home, cfg) == []
+    assert "No approval batch was named" in A.batch_problems(None, [a, b], claim, home, cfg)[0]
+    assert "No approval batch was named" in A.batch_problems("  ", [a, b], claim, home, cfg)[0]
+    for missing in (None, [], ["abc"], "x"):
+        assert "missing or cannot be read" in A.batch_problems(bid, missing, claim, home, cfg)[0]
+    for wrong_id in ("b1", "batch-example-1", "dryrun-2026-12-04", bid[:-1] + ("0" if bid[-1] != "0" else "1"), bid.rpartition("-")[2]):
+        assert "does not match the list of homes on its card" in A.batch_problems(wrong_id, [a, b], claim, home, cfg)[0]
+    assert "does not match the list of homes on its card" in A.batch_problems(bid, [a], claim, home, cfg)[0]          # a home taken off
+    assert "does not match the list of homes on its card" in A.batch_problems(bid, [a, b, "0" * 64], claim, home, cfg)[0]  # one slipped in
+    # the approved batch, reused for the same home at another price
+    dearer = {**home, "owner_monthly": home["owner_monthly"] + 400}
+    assert "is not on the approved card" in A.batch_problems(bid, [a, b], claim, dearer, cfg)[0]
+    assert "is not on the approved card" in A.batch_problems(bid, [a, b], claim, {**home, "home_id": "9900000999"}, cfg)[0]
+    assert "is not on the approved card" in A.batch_problems(bid, [a, b], {**claim, "move_out": "2027-03-01"}, home, cfg)[0]
+    # the checker's verdict is part of what was approved
+    assert "the checker passed it then and does not pass it now" in A.batch_problems(bid, [a, b], claim, {**home, "verified": False}, cfg)[0]
+    blocked = A.item_digest(claim, {**home, "verified": False}, cfg)
+    said = A.batch_problems(A.batch_id_for([blocked]), [blocked], claim, home, cfg)
+    assert said == ["This home was on the card as blocked by the checker. It passes now, so it needs a new card and a new approval."]
+    assert "could not be worked out" in A.batch_problems(bid, [a, b], claim, {"home_id": "9900000140"}, cfg)[0]
+
+
+def test_the_checker_asks_for_a_batch_that_covers_the_home_only_when_told_the_batch(cfg, claim, home, quote):
+    claim = {**claim, "expires_at": None}
+    ok = {"approvals": {"william": "approved"}}
+    assert checker.check_submit(claim, home, quote, ok, cfg).passed                    # dry runs and old callers: as before
+    a = A.item_digest(claim, home, cfg)
+    bid = A.batch_id_for([a])
+    assert checker.check_submit(claim, home, quote, {**ok, "batch": {"id": bid, "items": [a]}}, cfg).passed
+    for batch, why in (({"id": "b1", "items": [a]}, "does not match the list"), ({"id": bid, "items": None}, "missing or cannot be read"),
+                       ({"id": None, "items": [a]}, "No approval batch was named"), (None, "No approval batch was named"),
+                       ("b1", "No approval batch was named")):
+        v = checker.check_submit(claim, home, quote, {**ok, "batch": batch}, cfg)
+        assert not v.passed and any(why in b for b in v.blockers), batch
+    v = checker.check_submit(claim, {**home, "owner_deposit": 5}, quote, {**ok, "batch": {"id": bid, "items": [a]}}, cfg)
+    assert not v.passed and any("is not on the approved card" in b for b in v.blockers)
+    # an email claim has no card: the batch is not asked for
+    email = {**claim, "source": "email", "adjuster_email": "adjuster@example.com"}
+    q = pricing.quote(email, home, cfg).to_dict()
+    assert checker.check_submit(email, home, q, {"batch": {"id": "b1", "items": None}}, cfg).passed
+
+
+def test_only_rows_from_a_configured_approver_with_their_slack_id_count(cfg):
+    row = {"batch_id": "b", "person": "william", "action": "approve", "slack_user": "U00000000A1", "pressed_at": "2026-12-04T10:00:00Z"}
+    assert A.from_rows([row], "b", cfg) == {"william": "approved"}
+    for bent in ({"slack_user": "U00000000ZZ"}, {"slack_user": None}, {"slack_user": ""}, {"person": "someone"}, {"batch_id": "other"}):
+        assert A.from_rows([{**row, **bent}], "b", cfg) == {"william": "waiting"}
+    # an approver with no Slack id in the config: no row can be theirs, whatever it says
+    no_id = copy.deepcopy(cfg)
+    no_id["approvals"]["people"]["william"]["slack_user"] = None
+    assert A.from_rows([{**row, "slack_user": None}], "b", no_id) == {"william": "waiting"}
+    assert A.from_rows([row, {**row, "action": "hold", "pressed_at": "2026-12-04T11:00:00Z"}], "b", cfg) == {"william": "hold"}
+
+
+def test_reading_the_table_fails_closed(cfg, monkeypatch):
+    """No address, no key, a plain http address, no answer in time, an answer that is not rows: each is a refusal, never a pass."""
+    for env in ({}, {"SUPABASE_URL": "https://example.supabase.co"}, {"SUPABASE_READ_KEY": "example-key"},
+                {"SUPABASE_URL": "http://example.supabase.co", "SUPABASE_READ_KEY": "example-key"},
+                {"SUPABASE_URL": "ftp://example.supabase.co", "SUPABASE_READ_KEY": "example-key"}):
+        with pytest.raises(RuntimeError):
+            A.read("b", cfg, env)                       # refused before anything is sent
+    for no_batch in (None, "", "  ", 7):
+        with pytest.raises(ValueError):
+            A.read(no_batch, cfg, {})
+    seen = {}
+
+    def fetch(batch_id, cfg, env=None, timeout=15.0):
+        seen.update(batch_id=batch_id, env=env, timeout=timeout)
+        return answer()
+
+    monkeypatch.setattr(A, "fetch", fetch)
+    for rows in ({"message": "no"}, "rows", [1, 2], None):
+        answer = lambda rows=rows: rows  # noqa: E731
+        with pytest.raises(ValueError):
+            A.read("b", cfg, {})
+    answer = lambda: [{"batch_id": "b", "person": "william", "action": "approve", "slack_user": "U00000000A1"}]  # noqa: E731
+    assert A.read("b", cfg, {"X": "1"}, seconds=3.0) == {"william": "approved"}
+    assert seen == {"batch_id": "b", "env": {"X": "1"}, "timeout": 2.5}
+
+    def slow():
+        time.sleep(3)
+        return []
+
+    answer, start = slow, time.time()
+    with pytest.raises(TimeoutError):
+        A.read("b", cfg, {}, seconds=0.2)
+    assert time.time() - start < 2
 
 @pytest.mark.parametrize("phase", ["look", "add_property", "proposal"])
 def test_a_spec_changed_after_it_was_built_is_not_issued(specs, tmp_path, phase):
@@ -693,15 +916,22 @@ def files(tmp_path, cfg, claim, home):
     return paths
 
 
-def test_cli_issues_a_look_and_signs_its_record(tmp_path, files):
+def test_cli_issues_a_look_and_writes_no_record(tmp_path, files):
     out = ns(["browser-spec", "--phase", "look", "--claim", str(files["claim"])], tmp_path)
     assert out["issued"] is True and out["phase"] == "look" and out["writes"] == "none" and "needs" not in out
     assert set(out["tool_input"]) == {"url", "goal", "output_schema", "use_profile", "profile_id"}
     assert out["tool_input"]["goal"] == out["spec"]["goal"] and out["tool_input"]["use_profile"] is True
-    assert (tmp_path / "state" / "run-specs" / out["record"]).exists()
-    assert tickets.find_run(out["spec"]["digest"], tmp_path / "state")[0] == "ok"
+    # a look has no record: the gate builds the look again itself, so there is nothing on disk to forge
+    assert out["record"] is None and out["live"] is False and "The gate builds the look again" in out["note"]
+    assert not (tmp_path / "state").exists()
+    assert out["spec"]["digest"] == BS.look_spec(config.load(config.CONFIG_PATH), json.loads(files["claim"].read_text()))["digest"]
     assert any("placeholder" in w for w in out["warnings"])
     assert ns(["browser-spec", "--phase", "nonsense"], tmp_path)["issued"] is False
+    # a request id that is not a number cannot be looked at by its page: refused, not guessed
+    odd = tmp_path / "odd_claim.json"
+    odd.write_text(json.dumps({**json.loads(files["claim"].read_text()), "nearsite_claim_id": "90003-b"}))
+    out = ns(["browser-spec", "--phase", "look", "--claim", str(odd)], tmp_path)
+    assert out["issued"] is False and "only for a request id made of digits" in out["blockers"][0]
 
 
 @pytest.mark.parametrize("phase", ["add_property", "proposal"])
@@ -728,16 +958,88 @@ def test_cli_refuses_a_write_spec_unless_the_checker_passes(tmp_path, files, pha
     assert out["needs"]["claim_id"] == "90003" and out["needs"]["home_id"] == "9900000140"
     status, rec = tickets.find_run(out["spec"]["digest"], tmp_path / "state")
     assert status == "ok" and rec["live"] is False and rec["phase"] == phase
+    assert rec["inputs"]["claim"]["nearsite_claim_id"] == "90003" and rec["inputs"]["home"]["home_id"] == "9900000140"
     assert any("switches off" in w for w in out["warnings"])
 
 
-def test_cli_reads_approvals_only_from_the_table_when_live(tmp_path, files):
-    """With the three locks open an approvals file is ignored: no batch id, or no way to read the table, means nothing is issued."""
+def test_cli_builds_a_card_whose_batch_id_covers_exact_values(tmp_path, files, cfg, claim, home):
+    """`ns.py slack-card` prints the batch id and the item digests. From full home records the id is derived from them."""
+    claim = {**claim, "expires_at": None}
+    items = tmp_path / "items.json"
+    # what the caller says about price and checker is thrown away: the engine works both out
+    items.write_text(json.dumps([{"claim": claim, "homes": [{**home, "quote": {"quote_per_day": 1, "markup_monthly": 9}, "checker_passed": False}]}]))
+    out = ns(["slack-card", "--items", str(items), "--batch-id", "batch-example"], tmp_path, files["cfg"])
+    digest = A.item_digest(claim, home, cfg)
+    assert out["derived"] is True and out["items"] == [{"claim_id": "90003", "home_id": "9900000140", "digest": digest}]
+    assert out["batch_id"] == A.batch_id_for([digest], "batch-example") and out["batch_id"].startswith("batch-example-")
+    assert "pass the file as --batch-items" in out["note"]
+    buttons = out["blocks"][-1]
+    assert buttons["block_id"] == f"nearsite_approval:{out['batch_id']}" and {b["value"] for b in buttons["elements"]} == {out["batch_id"]}
+    line = out["blocks"][2]["text"]["text"]
+    assert "$168.65/day" in line and "deposit $1,000" in line and "one-time fees $1,530" in line and "free from 2026-11-30" in line
+    assert "checker ✅" in line and "$1/day" not in line
+    assert A.digests_of(out) == [digest]                     # the output is what --batch-items takes
+    assert ns(["slack-card", "--items", str(items)], tmp_path, files["cfg"])["batch_id"] == A.batch_id_for([digest], "batch")
+    # another price, another id: an approval of the first card says nothing about this one
+    items.write_text(json.dumps([{"claim": claim, "homes": [{**home, "owner_monthly": home["owner_monthly"] + 400}]}]))
+    assert ns(["slack-card", "--items", str(items), "--batch-id", "batch-example"], tmp_path, files["cfg"])["batch_id"] != out["batch_id"]
+    # the same home twice on one claim: no id
+    items.write_text(json.dumps([{"claim": claim, "homes": [home, home]}]))
+    twice = ns(["slack-card", "--items", str(items)], tmp_path, files["cfg"])
+    assert twice["built"] is False and any("on the card twice" in p for p in twice["problems"])
+    # summary lines and a batch id of the caller's own: the card still builds, for dry runs, and says it opens nothing live
+    summary = [{"claim": claim, "homes": [{"address": home["address"], "distance_mi": 3.29, "checker_passed": True,
+                                           "quote": {"quote_per_day": 168.65, "markup_monthly": 1800.0}}]}]
+    items.write_text(json.dumps(summary))
+    free = ns(["slack-card", "--items", str(items), "--batch-id", "dryrun-1"], tmp_path, files["cfg"])
+    assert free["derived"] is False and free["batch_id"] == "dryrun-1" and free["items"] == [] and "opens nothing live" in free["note"]
+    assert free["blocks"] == slack_card.build("dryrun-1", summary, cfg)["blocks"]
+    assert ns(["slack-card", "--items", str(items)], tmp_path, files["cfg"])["built"] is False
+
+
+def test_derive_works_the_figures_out_itself(cfg, claim, home):
+    claim = {**claim, "expires_at": None}
+    d = slack_card.derive([{"claim": claim, "homes": [home, {**home, "home_id": "9900000141", "verified": False}]}], cfg, "b")
+    assert d["derived"] and d["problems"] == [] and [i["home_id"] for i in d["items"]] == ["9900000140", "9900000141"]
+    assert d["batch_id"] == A.batch_id_for([i["digest"] for i in d["items"]], "b")
+    first, second = d["card_items"][0]["homes"]
+    assert first["checker_passed"] is True and second["checker_passed"] is False   # the engine's verdict, shown on the card
+    assert first["quote"] == pricing.quote(claim, home, cfg).to_dict()
+    for items in ([], None, [{"claim": claim, "homes": []}], [{"claim": claim, "homes": [{"address": "x"}]}], ["x"],
+                  [{"claim": claim, "homes": ["x"]}], [{"claim": {}, "homes": [home]}]):
+        d = slack_card.derive(items, cfg)
+        assert d["derived"] is False and d["batch_id"] is None and d["items"] == []
+
+
+def test_cli_reads_approvals_only_from_the_table_when_live(tmp_path, files, cfg, claim, home):
+    """With the three locks open an approvals file is ignored. Nothing is issued without a batch id made by slack-card
+    that covers this home, and without the approval read from the table. (With a table to read: test_gate.py.)"""
     args = ["browser-spec", "--phase", "proposal", "--claim", str(files["claim"]), "--home", str(files["home"]), "--approvals", str(files["approved"])]
     out = ns(args, tmp_path, files["live_cfg"], live=True)
     assert out == {"issued": False, "phase": "proposal", "blockers": ["--batch-id is required in live mode"]}
+    # the committed profile placeholder, and a batch id that is only a name
     out = ns(args + ["--batch-id", "batch-example-1"], tmp_path, files["live_cfg"], live=True)
-    assert out["issued"] is False and out["blockers"] == ["The approvals could not be read (RuntimeError), so nothing is issued."]
+    assert out["issued"] is False and any("still the placeholder" in b for b in out["blockers"])
+    assert any("missing or cannot be read" in b for b in out["blockers"])
+    with_profile = copy.deepcopy(json.loads(files["live_cfg"].read_text()))
+    with_profile["nearsite"]["browser_profile_id"] = "profile_example_0001"
+    live_file = tmp_path / "live_with_profile.json"
+    live_file.write_text(json.dumps(with_profile))
+    items, card = tmp_path / "items.json", tmp_path / "card.json"
+    items.write_text(json.dumps([{"claim": json.loads(files["claim"].read_text()), "homes": [home]}]))
+    made = ns(["slack-card", "--items", str(items), "--batch-id", "batch-example"], tmp_path, live_file, live=True)
+    card.write_text(json.dumps(made))
+    assert made["derived"] is True
+    # a name of the agent's own with the real list: refused
+    out = ns(args + ["--batch-id", "batch-example-1", "--batch-items", str(card)], tmp_path, live_file, live=True)
+    assert out["issued"] is False and out["blockers"] == [
+        "The batch id does not match the list of homes on its card: the id was not made by ns.py slack-card, or the list was changed."]
+    # the real id and list, and no way to read the table: refused (no address is passed on, so nothing is sent)
+    for cmd in (args, ["issue-ticket", "--action", "nearsite_submit", "--claim", str(files["claim"]), "--home", str(files["home"]),
+                       "--approvals", str(files["approved"])]):
+        out = ns(cmd + ["--batch-id", made["batch_id"], "--batch-items", str(card)], tmp_path, live_file, live=True)
+        assert out["issued"] is False and len(out["blockers"]) == 1
+        assert out["blockers"][0].startswith("The approvals could not be read from the approvals table (RuntimeError)")
     assert not (tmp_path / "state").exists()
 
 
@@ -784,7 +1086,20 @@ def test_cli_verifies_a_result_against_the_spec_and_its_record(tmp_path, files):
                                  json.loads(files["cfg"].read_text()), json.loads(files["claim"].read_text()))
     spec_file.write_text(json.dumps(other))
     out = ns(args, tmp_path, files["cfg"])
-    assert out["passed"] is False and out["problems"][0] == "No signed record matches this spec: it was not issued by browser-spec, or it was changed."
+    assert out["passed"] is False and out["problems"][0] == "No record matches this spec: it was not issued by browser-spec, or it was changed."
+    # a look has no record: it is checked against the look this config gives
+    look = ns(["browser-spec", "--phase", "look", "--claim", str(files["claim"])], tmp_path, files["cfg"])
+    spec_file.write_text(json.dumps(look))
+    result_file.write_text(json.dumps({"stopped": False, "stop_reason": "", "typed_anything": False, "saved_anything": False,
+                                       "add_property": {"fields": [{"label": "Property name", "type": "text"}], "buttons": ["Save"]}}))
+    out = ns(args, tmp_path, files["cfg"])
+    assert out["passed"] is True and out["phase"] == "look" and out["problems"] == []
+    other_cfg = json.loads(files["cfg"].read_text())
+    other_cfg["nearsite"]["browser_profile_id"] = "profile_example_0002"
+    other_file = tmp_path / "other_cfg.json"
+    other_file.write_text(json.dumps(other_cfg))
+    out = ns(args, tmp_path, other_file)
+    assert out["passed"] is False and out["problems"][0].startswith("This is not the look this config gives")
 
 
 def test_cli_keeps_its_old_commands(tmp_path, files):
