@@ -24,6 +24,13 @@ at that moment; otherwise it says the step was held.
 Applied once (`_once`): an event that carries its own id (a message id, a call id, an inbox row's id) is
 applied one time. Handed over again it changes nothing: no row, no count, no move, with the live switches on
 or off. A text, a call or a reply reported with no id is told apart by what it says and when it happened.
+Two known limits: a claim remembers its last 400 applied events (APPLIED_KEEP), so a repeat that comes after 400
+newer ones is applied again; and two reports with no id that say the same thing at the same time are taken as
+one. An agent that reports with the message's or call's own id avoids both.
+
+A message that can only go through a listing site (the landlord has no number) is a person's to send, from the
+map's Send all. It is never queued for an agent or handed to one, whatever the live switches say: it is held,
+and its row says a person sends site messages.
 
 One id for a claim (`claim_key`): '<source>:<ref>', and a bare id is a Nearsite request. Every store keeps a
 claim under it, and the inbox, the comms log, the assignment rows and the map's search switch use the same
@@ -45,6 +52,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import time as _time
 from datetime import datetime, time, timezone
 from pathlib import Path
@@ -360,6 +368,10 @@ def _work_id(claim_id: str, home_key: str | None, kind: str, seq: int) -> str:
 def _queue(state: dict, claim_id: str, home_key: str | None, edge: G.Edge, reason: str, seq: int, cfg: dict, env, now, events):
     wid = _work_id(claim_id, home_key, edge.work, seq)
     live = (edge.switch is None) or CFG.is_live(edge.switch, cfg, env)
+    # A message that can only go through the listing site is a person's to send (Send all in the map). It is
+    # never queued for an agent, whatever the switches say: it is held, and its row says a person sends it.
+    site = is_site_message(state["claims"][claim_id], home_key, edge.work)
+    live = live and not site
     # No work of any kind while a person has not turned on "Search furnished homes" for this claim.
     searching = SW.is_on(state["claims"][claim_id], cfg)
     want = "queued" if live and searching else "held_switch_off"
@@ -380,7 +392,7 @@ def _queue(state: dict, claim_id: str, home_key: str | None, edge: G.Edge, reaso
     if want == "held_switch_off" and edge.work in HELD_WHAT:
         # A text, call or submit that is ready but may not go out: the comms log says it was held, and why.
         _log_built(state, events, now, lambda: held_row(state["claims"][claim_id], claim_id, home_key, edge.work, seq,
-                                                        "search" if live else "live", now))
+                                                        "search" if live or (site and not searching) else "live", now))
     return item
 
 
@@ -519,11 +531,18 @@ def _channel(c: dict, hk: str | None, kind: str) -> str:
     return WORK_CHANNEL[kind]
 
 
+def is_site_message(c: dict, hk: str | None, kind: str) -> bool:
+    """Is this piece of work a first message or follow-up that can only go through the listing site (the landlord
+    has no number)? A person sends those from their own account. No agent is ever handed one."""
+    return kind in ("send_outreach", "send_follow_up") and _channel(c, hk, kind) == "site_message"
+
+
 def _outward(state: dict, c: dict, cid: str, hk: str | None, kind: str, seq: int, switch: str, event: dict, at: str,
              cfg, env, summary: str, body: str | None = None, actor: str = CM.AGENT) -> None:
     """The row for a text, a call or a submit that an agent reports. It says the thing went out only while that
-    step's live switch is on. With the switch off nothing can have gone out, so the row says it was held."""
-    if _live(switch, cfg, env):
+    step's live switch is on. With the switch off nothing can have gone out, so the row says it was held.
+    An agent never sends a listing-site message, so a report of one never reads as sent by the agent either."""
+    if _live(switch, cfg, env) and not is_site_message(c, hk, kind):
         _log(state, CM.row(claim_id=SW.key_of(cid), home_key=hk, what=event["type"], occurrence=_occurrence(event), at=at,
                            channel=_channel(c, hk, kind), direction="out", actor=actor, summary=summary, body=body))
     else:
@@ -1079,7 +1098,8 @@ def masked_phone(h: dict) -> str | None:
     v = _phone(h)
     if v is None:
         return None
-    digits = "".join(ch for ch in str(v) if ch in "0123456789")
+    main = re.sub(r"[\s,;]*(?:x|ext|extension|#)[\s.:]*\d+\s*$", "", str(v), flags=re.IGNORECASE)   # an extension is not the number
+    digits = "".join(ch for ch in main if ch in "0123456789")
     return "***" + (digits[-4:] if len(digits) >= 8 else "")
 
 

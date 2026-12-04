@@ -234,6 +234,33 @@ def test_an_approver_who_is_a_stand_in_word_is_not_an_approver(tmp_path):
     assert failing(result) == {"approvers": ["approvals.nearsite_required (approver 2 is not set)"]}
 
 
+@pytest.mark.parametrize("word", ["tbd.", "TBD!", "todo...", "n/a.", "N.A.", "ＴＢＤ", "ｎｕｌｌ", "＜ＴＯＤＯ＞", "not set yet", "Not set", "unset", "TBA",
+                                  "none yet", "x", "X", "xx", "(tbd)", "\"placeholder\".", "example:"])
+def test_a_stand_in_word_is_caught_in_any_form(word, tmp_path):
+    """With punctuation after it, in full-width letters, or as one of the longer ways of saying "not yet"."""
+    for setting in ("approvals.people.william.slack_user", "nearsite.browser_profile_id", "pricing.admin_fee"):
+        check, missing = SETTINGS[setting]
+        assert failing(run(tmp_path, change(complete(), setting, word))) == {check: missing}, setting
+
+
+@pytest.mark.parametrize("profile", ["prof_TODOROV_91", "bp-7xxx9replaced2", "acme_todoist_44", "prf-examples-a1", "ab12XXXcd34", "p-yourself-9",
+                                     "prof_todo_91", "tbd9f3a"])
+def test_a_real_id_that_only_has_those_letters_inside_it_is_a_value(profile, tmp_path):
+    assert run(tmp_path, change(complete(), "nearsite.browser_profile_id", profile))["go"] is True
+
+
+@pytest.mark.parametrize("profile", ["PLACEHOLDER-profile-id", "your-profile-id-here", "profile-id-TODO", "<replace-with-profile-id>", "xxx-profile",
+                                     "profile_xxxx", "example_profile_1", "profile.tbd", "[changeme] profile", "profile id here"])
+def test_an_id_that_starts_or_ends_with_a_stand_in_word_is_not_a_value(profile, tmp_path):
+    assert failing(run(tmp_path, change(complete(), "nearsite.browser_profile_id", profile))) == {"browser_profile": ["nearsite.browser_profile_id"]}
+
+
+def test_a_name_that_is_itself_a_stand_in_word_is_refused(tmp_path):
+    """A known limit: a person really called Nil (or None) has to be written with a second name."""
+    assert failing(run(tmp_path, change(complete(), "approvals.people.william.name", "Nil"))) == {"approvers": ["approvals.people.william.name"]}
+    assert run(tmp_path, change(complete(), "approvals.people.william.name", "Nil Fakename"))["go"] is True
+
+
 def test_a_real_value_that_only_has_such_a_word_in_it_is_still_a_value(tmp_path):
     overlay = complete()
     for setting, value in (("approvals.people.william.name", "Todor Nonesuch"), ("approvals.people.william.slack_user", "UTBD77NULL9"),
