@@ -82,9 +82,89 @@ export function parseAgentEvent(body: unknown): { ok: true; type: AgentEventType
     if (body.action === "drop") return { ok: true, type, homeKey, payload: { action: "drop" } };
     if (body.action === "resume" && typeof body.resumeTo === "string" && RESUME_TO.has(body.resumeTo))
       return { ok: true, type, homeKey, payload: { action: "resume", resume_to: body.resumeTo } };
-    return { ok: false, error: "action must be drop, or resume with a step" };
+    // A person's listing-site message went (Send all). The agent moves the home on from the site-message step.
+    if (body.action === "site_message_sent") return { ok: true, type, homeKey, payload: { action: "site_message_sent" } };
+    return { ok: false, error: "action must be drop, resume with a step, or site_message_sent" };
   }
   return { ok: false, error: "Unknown action" };
+}
+
+// ---------------------------------------------------------------- Send all: telling the agent a site message went
+// The extension answers a batch with { ok, error?, batchId, results: [{ homeId, filled, sent, error? }] }. For every
+// home it reports as sent, the map posts one person_action through POST /api/claim/:claimId/agent/event.
+
+/** The body the map posts once a person's listing-site message went. `by` is the name this device remembers. */
+export function siteMessageSentEvent(homeKey: string, by?: string | null): Record<string, unknown> {
+  const name = (by ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+  return { type: "person_action", homeKey, action: "site_message_sent", ...(name ? { by: name } : {}) };
+}
+
+export interface SendAllResult {
+  homeId: string;
+  filled: boolean;
+  sent: boolean;
+  error: string | null;
+}
+
+/**
+ * Reads the extension's answer to a batch. Only homes that were in the batch count, each once, in the batch's
+ * order; `sent` and `filled` only when exactly true; a home the answer leaves out was not sent. An answer that is
+ * missing, refused or malformed is a failed batch, with the extension's own reason when it gave one.
+ */
+export function readSendAllReply(
+  reply: unknown,
+  homeIds: readonly string[],
+): { ok: true; results: SendAllResult[]; sent: string[] } | { ok: false; error: string | null } {
+  if (!isRow(reply) || reply.ok !== true || !Array.isArray(reply.results)) return { ok: false, error: isRow(reply) ? str(reply.error) : null };
+  const byHome = new Map<string, Row>();
+  for (const r of reply.results) if (isRow(r) && typeof r.homeId === "string" && !byHome.has(r.homeId)) byHome.set(r.homeId, r);
+  const results = [...new Set(homeIds)].map((homeId): SendAllResult => {
+    const r = byHome.get(homeId);
+    const sent = r?.sent === true;
+    return { homeId, filled: sent || r?.filled === true, sent, error: sent ? null : str(r?.error) };
+  });
+  return { ok: true, results, sent: results.filter((r) => r.sent).map((r) => r.homeId) };
+}
+
+/** Sends one event body for a claim; true when the route took it. The caller supplies it (fetch in the browser). */
+export type PostAgentEvent = (claimId: string, body: Record<string, unknown>) => Promise<boolean>;
+
+/**
+ * Tells the agent about each sent site message, one home after the other. Returns the homes it could not be told
+ * about (the route is off, the network dropped, the agent is not running the claim). Never throws.
+ */
+export async function reportSiteMessagesSent(claimId: string, homeKeys: readonly string[], post: PostAgentEvent, by?: string | null): Promise<string[]> {
+  const failed: string[] = [];
+  for (const homeKey of [...new Set(homeKeys)]) {
+    let ok = false;
+    try {
+      ok = (await post(claimId, siteMessageSentEvent(homeKey, by))) === true;
+    } catch {
+      ok = false;
+    }
+    if (!ok) failed.push(homeKey);
+  }
+  return failed;
+}
+
+/** The line under the batch once the extension has answered. */
+export function sendAllNote(sent: number, total: number): string {
+  return sent === total ? `Sent ${sent} message${sent === 1 ? "" : "s"}.` : `Sent ${sent} of ${total}. The rest are open in tabs for you to finish.`;
+}
+
+/** What happened to one listing of the batch, in the words a searcher reads. */
+export function sendAllLine(r: SendAllResult): string {
+  if (r.sent) return "Sent";
+  if (r.error) return r.error;
+  return r.filled ? "Filled in. Press Send in its tab." : "Not filled in. Finish it in its tab.";
+}
+
+/** The line shown when a message went but the agent could not be told. `names` are the homes' titles. */
+export function untoldNote(names: readonly string[]): string {
+  if (!names.length) return "";
+  const many = names.length > 1;
+  const listed = many ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
+  return `The message${many ? "s" : ""} to ${listed} went, but the agent could not be told. Don't send ${many ? "them" : "it"} again: tell the agent again.`;
 }
 
 /** The home a person sees in the panel: the agent's step for it, or null when the agent hasn't got it. */
