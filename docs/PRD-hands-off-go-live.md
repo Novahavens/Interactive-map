@@ -2,7 +2,7 @@
 id: PRD-HANDS-OFF-GO-LIVE
 version: 1
 date: 2026-12-04
-status: built, switched off
+status: done, built and switched off; waiting for "ready to switch on"
 repo: Novahavens/Interactive-map
 work_branch: claude/map-agent
 flow: docs/HANDS-OFF-CLAIMS-FLOW.md
