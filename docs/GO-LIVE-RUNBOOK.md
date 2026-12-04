@@ -52,6 +52,9 @@ The live gate is a guardrail inside the agent's own session, not a sandbox. Thes
 - **Keys arrive with their step.** A service's key or connection is added to the agent's environment at that service's step and not before (Quo at S4, Slack at S7, the Nearsite sign-in at S8). With a switch off, the agent should hold nothing that could reach that service.
 - **`NEARSITE_AGENT_LIVE` is set by a person**, in the environment the agent is started in. The agent cannot set it for itself. Unset, nothing outward passes, whatever a settings file says.
 - **The private overlay is not the agent's to write.** Where the runtime allows, keep the file read-only for the user the agent runs as. Preflight notes it when it is writable.
+- **The plugin is installed where the agent's user cannot write.** The gate protects its own files by matching tool names and text, which a determined agent can get around (for example with git commands that rewrite files). Install the plugin from a copy that is read-only for the agent's user, not from a writable checkout of this repository. This must hold before S8.
+- **Claude Code's own settings are not the agent's to write** (`.claude/settings*.json`, the plugin's manifest and hooks file, `.mcp.json`). Keep them read-only for the agent's user. The hook's `SUPABASE_URL` must be an `https` address.
+- **Browser tools that drive a person's own Chrome** (claude-in-chrome, browser-use, chrome-devtools) are not given to the agent while `live.nearsite_writes` is on: a click in a Chrome already signed in to Nearsite is not something a ticket can cover.
 - **The agent's database user cannot write approvals or the search switch.** Give it no insert, update or delete on `agent_approvals` or `claim_search_switch`. Approvals are written only by the Slack handler; the switch only by the map. Try an insert as the agent's user once: it must fail.
 
 ## Steps
