@@ -330,6 +330,10 @@ def test_what_the_agent_does_not_hold_is_left_out_of_fit_and_never_guessed(c):
     assert fit_of({"availability": "Available now"}) == {"availability": "Available now"}
     assert fit_of({"availability": "Available now"}, {"available": False}) == {"availability": "No, the landlord says it is not free"}
     assert fit_of({"availability": "Available now"}, {"available": True, "available_from": "2026-12-05"}) == {"availability": "From 5 Dec 2026"}
+    # the listing's dates are older than the landlord's no, so they never hide it; the landlord's own dates still show
+    assert fit_of({"available_from": "2026-12-01", "available_to": "2027-03-31"}, {"available": False}) == {"availability": "No, the landlord says it is not free"}
+    assert fit_of({"available_from": "2026-12-01"}, {"available": False, "available_from": "2027-01-15"}) == {"availability": "From 15 Jan 2027"}
+    assert fit_of({"available_from": "2026-12-01", "available_to": "2027-03-31"}, {"available": True}) == {"availability": "From 1 Dec 2026 to 31 Mar 2027"}
     assert fit_of({"available_to": "2027-02-28T00:00:00"}) == {"availability": "Until 28 Feb 2027"}
     assert fit_of({"available_from": "early December"}) == {"availability": "From early December"}
     assert fit_of({"availability": "x" * 300})["availability"] == "x" * 80

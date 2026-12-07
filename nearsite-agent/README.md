@@ -80,7 +80,7 @@ The row the agent writes to `agent_state` for the map (`harness.projection`, the
 | `rate_per_day` | What the family is quoted per day. Only with real pricing (never while pricing is marked as example) and a known owner rent |
 | `owner_monthly` | The owner's monthly rent |
 | `pets` | `ok`, `no`, or the words the agent holds |
-| `availability` | In words: the dates, else the landlord's yes or no, else the listing's words |
+| `availability` | In words: the landlord's dates, else the landlord's no, else the listing's dates, else the landlord's yes, else the listing's words |
 
 A value the agent does not hold is left out, never guessed. Nothing else about the home is in the row: no landlord name, email or full number, no notes and no margin.
 

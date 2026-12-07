@@ -1180,14 +1180,15 @@ def _day(v) -> str | None:
 
 def _availability(home: dict, f: dict) -> str | None:
     """When the home is free, in words, from what the agent holds: the dates the landlord gave, else the
-    landlord's yes or no, else the words on the listing. None when it holds nothing."""
+    landlord's no, else the dates on the listing, else the landlord's yes, else the words on the listing.
+    None when it holds nothing. A landlord's no is newer than the listing, so the listing's dates never hide it."""
+    if f.get("available") is False and not (_day(f.get("available_from")) or _day(f.get("available_to"))):
+        return "No, the landlord says it is not free"
     start, end = _day(f.get("available_from") or home.get("available_from")), _day(f.get("available_to") or home.get("available_to"))
     if start or end:
         return f"From {start} to {end}" if start and end else f"From {start}" if start else f"Until {end}"
     if f.get("available") is True:
         return "Yes, the landlord confirmed it"
-    if f.get("available") is False:
-        return "No, the landlord says it is not free"
     return _line(home.get("availability"), 80)
 
 
