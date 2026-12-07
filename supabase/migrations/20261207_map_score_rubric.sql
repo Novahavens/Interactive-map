@@ -1,5 +1,5 @@
 -- The map's own match scores follow the scoring rubric (docs/scoring-rubric.md), adopted by the owner on 7 Dec 2026.
--- NOT APPLIED. Apply only on the owner's word. It changes which homes the matcher picks and how they are ranked.
+-- APPLIED to the live database on 7 Dec 2026, on the owner's word. It changes which homes the matcher picks and how they are ranked.
 --
 -- Changes the two matchers, nearsite_match_claim (Nearsite claims) and typed_match_claim (Claim Process Board claims):
 --   * Six part scores weighted into 100: distance 35, size 25, speed to send 15, availability 10, needs 10, margin 5
@@ -13,12 +13,15 @@
 -- agent's Python rubric (nearsite-agent/lib/nearsite_core/rubric.py). Nothing else about the matchers changes: same
 -- candidate search, same radius steps, same dedup, same columns written, same Monday sync.
 --
--- Roll back: before applying, save the two matchers as they are now (select pg_get_functiondef(oid) for
--- public.nearsite_match_claim(text) and public.typed_match_claim(text)) into supabase/rollbacks/ and commit that
--- file with the apply. To undo, run it, then
---   drop function if exists public.rubric_distance(numeric), public.rubric_size(numeric, numeric, numeric, numeric),
---   public.rubric_availability(text, date, date), public.rubric_margin(numeric, numeric, numeric),
---   public.rubric_score(numeric, numeric, numeric, numeric, numeric, numeric);
+-- Roll back: before applying, the two matchers as they were were copied inside the database as
+-- public.typed_match_claim_pre_rubric(text) and public.nearsite_match_claim_pre_rubric(text) (service_role only).
+-- To undo, re-create each original from its copy, for example:
+--   do $$ declare d text; begin
+--     select replace(pg_get_functiondef('public.typed_match_claim_pre_rubric(text)'::regprocedure), '_pre_rubric(', '(') into d; execute d;
+--     select replace(pg_get_functiondef('public.nearsite_match_claim_pre_rubric(text)'::regprocedure), '_pre_rubric(', '(') into d; execute d;
+--   end $$;
+-- then drop the rubric_* functions (rubric_distance, rubric_size, rubric_availability, rubric_margin, rubric_score).
+-- Picks already written keep the scores they were given; the next run of a claim rewrites them.
 
 -- 100 within 2 mi, 60 at 5, 40 at 10, 20 at 20, 0 at 50 (straight lines between); unknown 30.
 create or replace function public.rubric_distance(p_mi numeric)
