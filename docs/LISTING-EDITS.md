@@ -1,6 +1,6 @@
 # Listing edits and the availability pill — technical reference
 
-How a teammate changes a property's details from the map, how that reaches Monday and Supabase, and how availability is shown at the top of the property panel. For the user-facing description see the README (*Using the map → Tap a property*).
+How a teammate changes a property's details from the map, how that reaches Monday and Supabase, and how availability is shown at the top of the property panel. For the user-facing description see the [map tour](guide/map-tour.md).
 
 Last updated: 28 Oct 2026 · Owner: Fazal Abed (fazal@novahavens.com)
 
