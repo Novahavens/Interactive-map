@@ -36,7 +36,7 @@ Written so an agent can follow it. Each step has an id, what it needs, what to d
 
 | id | What | Who | Needed by |
 |---|---|---|---|
-| P1 | Read the scoring rubric and answer its decisions | William | S3 |
+| P1 | ~~Read the scoring rubric and answer its decisions~~ Done: the owner adopted the rubric on 7 Dec 2026. Two items stay open: the map's own scores (see the list below) and a look into why Nearsite requests close so rarely | Owner | S3 |
 | P2 | Sign in to Nearsite once in the automated browser's saved profile, on its setup page. **Not before S8**: until that sign-in exists, no automated run can be signed in to Nearsite, whatever else goes wrong | Owner or William | S8 |
 | P3 | Fill the private overlay: real pricing, the approver's Slack id, the outreach number, the proposal contact, the automated-browser profile id | Owner | S3 |
 | P4 | Give the Slack app's signing secret to the approval handler, and point the Slack app's button address at the handler | Owner | S7 |
@@ -143,5 +143,5 @@ The live gate is a guardrail inside the agent's own session, not a sandbox. Thes
 
 ## Not part of this runbook
 
-- Changing the map's own match scores to the rubric's weights. It waits for William's review and is its own change.
+- Changing the map's own match scores to the rubric's weights. The owner asked for it on 7 Dec 2026. It is its own migration, written and reviewed first, and applied to the live database only on the owner's word.
 - Road miles for distance (pull request 35).

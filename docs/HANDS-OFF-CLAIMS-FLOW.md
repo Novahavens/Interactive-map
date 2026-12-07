@@ -44,7 +44,7 @@ The goal: take searching out of the account managers' job. Every claim gets accu
 Everything in the flow is built and switched off. What is left is switching on, and a few things only a person can do.
 
 - None of the new database migrations is applied: the agent's three (approvals, state, comms log and assignments), `20261127_agent_graph.sql`, `20261201_map_agent_cockpit.sql` and `20261202_claim_search_switch.sql`.
-- The agent stays off until William has reviewed the scoring rubric.
+- The owner adopted the scoring rubric on 7 Dec 2026, so it no longer holds the agent off. The agent still stays off until go-live.
 - The Nearsite submit through TinyFish is built and has not run on the real portal. It needs one sign-in to Nearsite saved in the automated browser, then one look-only run to confirm the forms.
 - The Slack approval handler is built and tested, and not deployed.
 - *Send all* is in the bundled browser extension. The extension is not installed for the team yet, and the message boxes on each listing site have not been checked in a signed-in Chrome. Its own send setting starts off: it fills, a person presses Send.

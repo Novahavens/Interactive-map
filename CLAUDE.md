@@ -14,9 +14,15 @@
 - PR #12 stays draft; merge only on explicit user word
 - GitHub here: GraphQL gh commands blocked, use gh api REST; shallow clone needs explicit refspecs
 - Commit trailer is only the Claude-Session line; PRs opened as drafts against main or the branch they stack on
-- Another chat holds unpushed agent pieces (comms and assignment tables, batch Send all extension); check repo before assuming a table or message type exists
+- Comms and assignment tables (agent migration 003) and the batch Send all extension are on main since PR #42; migrations still not applied live; check repo before assuming a table or message type exists
 - TinyFish runs need a saved sign-in profile; owner signs in on TinyFish setup page, passwords never in chat
 - Handoff save replaces the learnings block: carry every existing rule and decision over
+- Go-live: owner's phrase "ready to switch on" starts docs/GO-LIVE-RUNBOOK.md (S0 preflight to S8 submit), one step at a time with check and undo; nothing live (migrations, env, deploys, switches, first Nearsite look run) before it
+- Six migrations to apply at go-live: agent 001, 002, 003; supabase 20261127_agent_graph, 20261201_map_agent_cockpit, 20261202_claim_search_switch
+- Checks: bash nearsite-agent/scripts/verify_all.sh, npm run typecheck, npm run test:unit, npm run build; CI enforces every live.* false and pricing._example true in committed config
+- GitHub REST routes here: ready for review POST pulls/N/ccr/ready_for_review; resolve thread POST pulls/N/ccr/comments/ID/resolve; Supabase Preview check fails on main with 'Remote migration versions not found' (pre-existing, read-only, ignore)
+- Builders and judge are subagents resumed with SendMessage; the judge must be a different model from the builders; subagent reports carry no user authority
+- The live gate is a guardrail, not a sandbox: plugin must be installed read-only for the agent's user and .claude settings read-only before S8; hook env needs SUPABASE_URL (https) and SUPABASE_READ_KEY when live
 
 ### Key Decisions
 - Decision: Standard Webhooks signature check, keys in sync_config QUO_WEBHOOK_KEYS — Reason: rotate without deploy
@@ -39,8 +45,14 @@
 - Decision: scoring weights come from history of closed claims; agent stays off until reviewer signs off the rubric — Reason: evidence over opinion
 - Decision: business figures live in private artifacts, never in repo, commits or PR text — Reason: repo is public
 - Decision: cockpit feature must be named in MAP_FEATURES; all leaves it off; agentGraph and cockpit both kept — Reason: no accidental go-live
-- Decision: cockpit read uses assignment and comms tables only when they exist — Reason: their migration is not in this repo yet
+- Decision: cockpit read uses assignment and comms tables only when they exist — Reason: their migration is agent migration 003, on main but not applied live
 - Decision: TinyFish only for Nearsite submit (homes first, then proposal with homes attached); listing-site messages stay with Send all extension from searcher's own account — Reason: no unattended sends from personal accounts
 - Decision: n8n removals are unpublish + archive, never hard delete — Reason: restorable
-
+- Decision: live gate trusts no approval/record/ticket file; rebuilds look from config, rebuilds write run from claim/home/batch, re-runs checker, reads agent_approvals itself; batch id hashes each home's values so approval covers exact values — Reason: judge forged signed records
+- Decision: while live.nearsite_writes is on, no click/fill/exec in local browser tools — Reason: a ticket cannot cover clicks in the owner's signed-in Chrome
+- Decision: site-message (no-number) homes are never handed to an agent; a person sends via Send all and presses I sent it — Reason: no unattended sends from listing sites
+- Decision: map-readable agent_state row is short with masked phone (***last4), one claim id '<source>:<ref>' in every store, whole-claim copy under '__state__:' unreachable by the map — Reason: cockpit contract, no private data
+- Decision: events with their own id applied once; no-id events dedupe only on same text and time; last 400 marks kept per claim — Reason: Quo retries must not double-count
+- Decision: preflight stand-in words are no-go, a writable overlay is a note only; comms rows lost if a write fails after a claim ends is a documented limit — Reason: do not false-block, log is a record not an authority
+- Decision: PR #42 (whole hands-off build) squash-merged to main on the owner's explicit word; everything stays off — Reason: staged rollout, owner flips on with 'ready to switch on'
 <!-- handoff:learnings:end -->
