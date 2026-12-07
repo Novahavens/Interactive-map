@@ -21,6 +21,7 @@ run "node: database migration on in-memory Postgres" env PGLITE_DIR="$DEPS" node
 run "node: the map's search switch migration on in-memory Postgres" env PGLITE_DIR="$DEPS" node --test "$ROOT/tests/db/search_switch.test.mjs"
 run "node: comms log and assignments on in-memory Postgres" env PGLITE_DIR="$DEPS" node --test "$ROOT/tests/db/comms.test.mjs"
 run "node: what the agent writes, read by the map's cockpit function (in-memory Postgres)" env PGLITE_DIR="$DEPS" node --test "$ROOT/tests/db/cockpit_contract.test.mjs"
+run "node: the map-score migration against the agent's rubric (in-memory Postgres)" env PGLITE_DIR="$DEPS" node --test "$ROOT/tests/db/map_score_rubric.test.mjs"
 run "dry run on the fixtures" python3 "$ROOT/scripts/dry_run.py" --out "$OUT"
 echo "dry run report: $OUT/dry_run_report.json"
 [ $fail -eq 0 ] && echo "ALL CHECKS PASSED" || echo "SOME CHECKS FAILED"

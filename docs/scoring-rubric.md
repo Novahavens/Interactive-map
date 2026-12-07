@@ -4,7 +4,7 @@ How the claims agent ranks homes for a claim, and how it orders claims by urgenc
 
 The weights were set from six months of our own finished claims (June to November 2026): which claims closed, which were lost, and which home the client chose out of the homes sent. The figures behind the weights are in a private report, not in this public repository. This page holds the rubric itself.
 
-**The claims agent stays off until go-live.** This changes ranking only and sends nothing. The owner adopted this rubric on 7 Dec 2026. The map's own scores (Supabase) are unchanged until their migration is reviewed and applied; the changes for them are listed at the end.
+**The claims agent stays off until go-live.** This changes ranking only and sends nothing. The owner adopted this rubric on 7 Dec 2026. The map's own scores (Supabase) change only when their migration is applied; it is described at the end.
 
 ## What the history showed, in words
 
@@ -68,13 +68,13 @@ Nearby weight sets (a little more size, a little less distance, a little more ma
 - Size 20 → 25. An extra bedroom now costs 40 points and two or more cost 65. Bathrooms count.
 - New speed-to-send part (15). Pets move into needs plus a hard filter.
 
-**Map scores (Supabase `nearsite_match_claim` / `typed_match_claim`, read by `map_claim_scores`).** Not changed here. To change, as its own reviewed migration:
+**Map scores (Supabase `nearsite_match_claim` / `typed_match_claim`, read by `map_claim_scores`).** Written as `supabase/migrations/20261207_map_score_rubric.sql` and **not applied** until the owner says so. It changes the two matchers to this rubric:
 
-- Lower the margin weight to match, and stop ranking thin-margin homes last.
-- Distance: replace the steps (everything within 5 mi gets full marks) with the curve above.
-- Bedrooms: a larger penalty for extra bedrooms. Keep bathrooms.
-- Same-zip bonus: not tested. Keep it or fold it into distance.
-- Add the availability filter, and the speed part for homes that are ready now.
+- Six part scores weighted 35, 25, 15, 10, 10, 5, the same functions as the agent's (a test checks the SQL against `rubric.py`).
+- A thin margin is flagged, not ranked last. The first ten places on a claim go to the ten best homes that clear the margin floor (the owner's call, 7 Dec 2026); a thin home then keeps its place by score, and if fewer than ten homes clear the floor, thin ones fill in behind them. Homes that rank last are the ones smaller than asked, with pets refused, or not free for the move-in date.
+- Same zip no longer adds points; it still shows in the why text.
+- Ties: closer, exact bedrooms, sooner to send, more margin.
+- Unchanged: the candidate search, radius steps, de-duplication, the columns written and the Monday sync.
 
 ## How it was checked
 

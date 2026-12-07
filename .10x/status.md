@@ -44,7 +44,7 @@ Done:
 - Send all in the messenger extension: fills each listing's message, a person presses Send and marks it sent. Own send setting off by default.
 - CI runs all of it. Reviewed by an independent judge (a different model from the builders) in two rounds; findings fixed.
 
-Rubric: the owner adopted it on 7 Dec 2026. The agent already uses it. The map's own scores (Supabase) are still on the old weights; their migration is being prepared.
+Rubric: the owner adopted it on 7 Dec 2026. The agent uses it, and the map's own scores (Supabase) follow it too: their migration was applied on 7 Dec 2026.
 
 Not done, needs a person (see the runbook): the Nearsite sign-in on the browser's setup page (step S8, not before), the private overlay values, the Slack signing secret, the extension install and id, the Quo plan, recording notice and time zone, the decision on the n8n prospect job, wallet funds, and the agent's runtime ground rules (plugin installed read-only, settings files read-only).
 
