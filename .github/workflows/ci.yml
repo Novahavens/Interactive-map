@@ -140,5 +140,9 @@ jobs:
         run: node --test tests/db/cockpit_contract.test.mjs
         env:
           PGLITE_DIR: ${{ runner.temp }}/deps
+      - name: The map-score migration against the agent's rubric (in-memory Postgres)
+        run: node --test tests/db/map_score_rubric.test.mjs
+        env:
+          PGLITE_DIR: ${{ runner.temp }}/deps
       - name: Dry run on the fictional fixtures (nothing sent)
         run: python scripts/dry_run.py --out "$RUNNER_TEMP/dry-run"
