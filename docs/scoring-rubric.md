@@ -71,7 +71,7 @@ Nearby weight sets (a little more size, a little less distance, a little more ma
 **Map scores (Supabase `nearsite_match_claim` / `typed_match_claim`, read by `map_claim_scores`).** Written as `supabase/migrations/20261207_map_score_rubric.sql` and **not applied** until the owner says so. It changes the two matchers to this rubric:
 
 - Six part scores weighted 35, 25, 15, 10, 10, 5, the same functions as the agent's (a test checks the SQL against `rubric.py`).
-- A thin margin is flagged, not ranked last. Homes that rank last are the ones smaller than asked, with pets refused, or not free for the move-in date.
+- A thin margin is flagged, not ranked last. The first ten places on a claim go to the ten best homes that clear the margin floor (the owner's call, 7 Dec 2026); a thin home then keeps its place by score, and if fewer than ten homes clear the floor, thin ones fill in behind them. Homes that rank last are the ones smaller than asked, with pets refused, or not free for the move-in date.
 - Same zip no longer adds points; it still shows in the why text.
 - Ties: closer, exact bedrooms, sooner to send, more margin.
 - Unchanged: the candidate search, radius steps, de-duplication, the columns written and the Monday sync.
