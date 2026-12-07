@@ -4,7 +4,7 @@ How the claims agent ranks homes for a claim, and how it orders claims by urgenc
 
 The weights were set from six months of our own finished claims (June to November 2026): which claims closed, which were lost, and which home the client chose out of the homes sent. The figures behind the weights are in a private report, not in this public repository. This page holds the rubric itself.
 
-**The claims agent stays off.** This changes ranking only and sends nothing. The map's own scores (Supabase) are unchanged; the changes recommended for them are listed at the end.
+**The claims agent stays off until go-live.** This changes ranking only and sends nothing. The owner adopted this rubric on 7 Dec 2026. The map's own scores (Supabase) are unchanged until their migration is reviewed and applied; the changes for them are listed at the end.
 
 ## What the history showed, in words
 
@@ -68,7 +68,7 @@ Nearby weight sets (a little more size, a little less distance, a little more ma
 - Size 20 → 25. An extra bedroom now costs 40 points and two or more cost 65. Bathrooms count.
 - New speed-to-send part (15). Pets move into needs plus a hard filter.
 
-**Map scores (Supabase `nearsite_match_claim` / `typed_match_claim`, read by `map_claim_scores`).** Not changed here. Recommended, for review as a migration:
+**Map scores (Supabase `nearsite_match_claim` / `typed_match_claim`, read by `map_claim_scores`).** Not changed here. To change, as its own reviewed migration:
 
 - Lower the margin weight to match, and stop ranking thin-margin homes last.
 - Distance: replace the steps (everything within 5 mi gets full marks) with the curve above.

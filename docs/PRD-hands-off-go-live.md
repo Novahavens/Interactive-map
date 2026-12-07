@@ -212,7 +212,7 @@ The judge is a separate agent that wrote none of the code. For each line it answ
 | Setting `MAP_FEATURES`, any `live.*` switch, or any secret | Go-live. |
 | Deploying the Slack approval handler | Go-live; it needs the Slack app's signing secret. |
 | The first `look` run on the live Nearsite portal | It needs a person to sign in to Nearsite in the automated browser's saved profile first. |
-| Changing the map's own match scores to the rubric's weights | It changes ranking the team sees. It waits for William's review of the rubric. |
+| Changing the map's own match scores to the rubric's weights | It changes ranking the team sees. The owner adopted the rubric on 7 Dec 2026 and asked for this change; it is its own reviewed migration, applied on the owner's word. |
 | Road miles for distance (pull request 35) | Separate work. |
 
 ## 9. Go-live
