@@ -768,7 +768,7 @@ export default function MapApp({ claimId: initialClaimId, apiKey, mapId }: Props
     workId && (
       <div className="flex flex-col gap-3 border-b border-line p-3" data-cockpit>
         <SearchSwitch key={workId} claimId={workId} />
-        <ClaimCockpit claimId={workId} />
+        <ClaimCockpit claimId={workId} canDrop={features.agentGraph} />
       </div>
     );
   const needsBlock = (touch: boolean) =>

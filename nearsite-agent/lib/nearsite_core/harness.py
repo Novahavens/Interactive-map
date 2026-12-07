@@ -64,6 +64,7 @@ from . import comms as CM
 from . import config as CFG
 from . import graph as G
 from . import messages as MSG
+from . import pricing as P
 from . import search_switch as SW
 
 MAX_MOVES_PER_TICK = 8
@@ -1142,7 +1143,95 @@ def approvals_shown(c: dict, cfg: dict | None = None) -> dict:
     return {k: word(got.get(k)) for k in need + sorted(k for k in got if isinstance(k, str) and k in people and k not in need)}
 
 
-def _home_shown(c: dict, h: dict, cfg: dict | None) -> dict:
+FIT_KEYS = ("rank", "score", "bedrooms", "bathrooms", "distance_mi", "rate_per_day", "owner_monthly", "pets", "availability")
+NOT_RANKED = ("suggested", "declined")   # homes the cockpit does not list (map_agent_cockpit leaves them out)
+
+
+def _number(v, lo: float, hi: float):
+    """A real number from `lo` to `hi`, whole when it is whole, else to two places. Anything else is None:
+    true and false, text that is not a number, a number out of range."""
+    if isinstance(v, bool) or v in (None, ""):
+        return None
+    try:
+        n = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if n != n or not lo <= n <= hi:
+        return None
+    return int(n) if n.is_integer() else round(n, 2)
+
+
+def _line(v, limit: int) -> str | None:
+    """A short line of text for the cockpit: one line, spaces tidied, cut to `limit`. Not text, or blank: None."""
+    return _text(" ".join(v.split()), limit) if isinstance(v, str) else None
+
+
+def _day(v) -> str | None:
+    """A date as a person reads it ('30 Nov 2026'). Text that is not a date is kept as it is, cut short."""
+    t = _line(v, 40)
+    if not t:
+        return None
+    try:
+        d = datetime.fromisoformat(t[:10])
+    except ValueError:
+        return t
+    return f"{d.day} {d.strftime('%b %Y')}"
+
+
+def _availability(home: dict, f: dict) -> str | None:
+    """When the home is free, in words, from what the agent holds: the dates the landlord gave, else the
+    landlord's no, else the dates on the listing, else the landlord's yes, else the words on the listing.
+    None when it holds nothing. A landlord's no is newer than the listing, so the listing's dates never hide it."""
+    if f.get("available") is False and not (_day(f.get("available_from")) or _day(f.get("available_to"))):
+        return "No, the landlord says it is not free"
+    start, end = _day(f.get("available_from") or home.get("available_from")), _day(f.get("available_to") or home.get("available_to"))
+    if start or end:
+        return f"From {start} to {end}" if start and end else f"From {start}" if start else f"Until {end}"
+    if f.get("available") is True:
+        return "Yes, the landlord confirmed it"
+    return _line(home.get("availability"), 80)
+
+
+def home_fit(c: dict, h: dict, cfg: dict | None, rank: int | None = None) -> dict:
+    """The few things about a home the cockpit shows beside its name: FIT_KEYS, and nothing else.
+
+    Each one is taken from what the agent already holds (the scored home, then what the landlord confirmed, which
+    wins). One the agent does not hold is left out: nothing is guessed. `rate_per_day` is what the family is
+    quoted, from the pricing rules; it is there only with a config whose pricing is not the example, and only
+    when the owner's rent is known. No landlord detail and no margin is ever here."""
+    home, f = h.get("home") or {}, h.get("facts") or {}
+    held = lambda k: f.get(k) if f.get(k) not in (None, "") else home.get(k)  # noqa: E731
+    owner = _number(held("owner_monthly") if held("owner_monthly") not in (None, "") else home.get("monthly_rate"), 0.01, 10_000_000)
+    rate = None
+    if cfg is not None and owner is not None and isinstance(cfg.get("pricing"), dict) and not CFG.pricing_is_example(cfg):
+        try:
+            rate = _number(P.quote(c.get("claim") or {}, {**home, **f, "owner_monthly": owner}, cfg).quote_per_day, 0.01, 1_000_000)
+        except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+            rate = None   # no quote can be made from this config and this home: no rate is shown
+    pets_ok = held("pets_ok")
+    fit = {"rank": rank,
+           "score": _number(home.get("score"), 0, 100),
+           "bedrooms": _number(held("bedrooms"), 0, 50),
+           "bathrooms": _number(held("bathrooms"), 0, 50),
+           "distance_mi": _number(home.get("distance_mi"), 0, 10_000),
+           "rate_per_day": rate,
+           "owner_monthly": owner,
+           "pets": "ok" if pets_ok is True else "no" if pets_ok is False else _line(home.get("pets"), 60),
+           "availability": _availability(home, f)}
+    return {k: fit[k] for k in FIT_KEYS if fit[k] is not None}
+
+
+def ranks(c: dict) -> dict:
+    """{home key: 1, 2, 3...}: the agent's own order among the homes the cockpit lists. The order is the one
+    scoring uses: a home with nothing against it comes before one with a blocker, then the higher score first;
+    homes that tie keep the order the agent listed them in. A home with no score has no rank."""
+    scored = [(k, h) for k, h in (c.get("homes") or {}).items()
+              if shown_step(h) not in NOT_RANKED and _number((h.get("home") or {}).get("score"), 0, 100) is not None]
+    scored.sort(key=lambda kh: (bool((kh[1].get("home") or {}).get("blockers")), -float(kh[1]["home"]["score"])))
+    return {k: i for i, (k, _) in enumerate(scored, 1)}
+
+
+def _home_shown(c: dict, h: dict, cfg: dict | None, rank: int | None = None) -> dict:
     home, f, step = h.get("home") or {}, h.get("facts") or {}, shown_step(h)
     draft = None
     if cfg is not None and step in DRAFT_STEPS:
@@ -1161,7 +1250,8 @@ def _home_shown(c: dict, h: dict, cfg: dict | None) -> dict:
             "draft": draft,
             "home": {"title": _text(home.get("title"), 200) or address, "address": address, "source": home_source(home),
                      "listing_url": _text(home.get("listing_url"), 2000) or _text(home.get("url"), 2000)},
-            "facts": facts}
+            "facts": facts,
+            "fit": home_fit(c, h, cfg, rank)}
 
 
 def projection(c: dict, work=None, cfg: dict | None = None) -> dict:
@@ -1169,15 +1259,18 @@ def projection(c: dict, work=None, cfg: dict | None = None) -> dict:
 
     `c` is the claim as the harness keeps it; `work` its work items (a dict or a list). For a home: the step it
     is shown at (`shown_step`), its label and what it waits on, the landlord message drafted for it (with a
-    config, while the home is waiting for or just had its first message), where it came from, and the few facts
-    the cockpit reads. The landlord's number is never here, only its last four digits, and no other detail of
-    the landlord is."""
+    config, while the home is waiting for or just had its first message), where it came from, the few facts
+    the cockpit reads, and `fit`: what the cockpit shows beside the home's name (`home_fit`: its rank and score,
+    bedrooms and bathrooms, distance, the rate to the family, the owner's rent, pets, availability; each only
+    when the agent holds it). The landlord's number is never here, only its last four digits, and no other
+    detail of the landlord is."""
     items = work.values() if isinstance(work, dict) else (work or [])
     stage = c["stage"]
+    rank = ranks(c)
     return {"stage": stage, "label": G.CLAIM_NODES[stage].label if stage in G.CLAIM_NODES else stage,
             "waiting_on": c.get("waiting_on"), "hold": c.get("hold"),
             "facts": {"approvals": approvals_shown(c, cfg)},
-            "homes": {k: _home_shown(c, h, cfg) for k, h in (c.get("homes") or {}).items()},
+            "homes": {k: _home_shown(c, h, cfg, rank.get(k)) for k, h in (c.get("homes") or {}).items()},
             "held": sorted(w["id"] for w in items if w.get("status") in ("held_switch_off", "blocked_by_checker")),
             "graph_version": G.GRAPH_VERSION}
 

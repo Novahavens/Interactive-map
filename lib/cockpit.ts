@@ -2,10 +2,13 @@
 // Pure and client-safe: no fetch, no Supabase, no extension calls here.
 //
 //   contactStep      where a home is on the contact ladder: text first, call after a reply with a number
+//   fitLine, fitRows a home's size, distance, rates, pets, availability and match score, each only when known
+//   byRank           homes in the agent's own order
 //   commsLines       the claim's comms log as display lines, newest last
 //   sendAllBatch     the one-tap Send all batch for listings with no number (Furnished Finder and Zillow only)
 //   approvalState    every approver in APPROVERS (William) says yes to every claim; submit unlocks only then
 import { listingBrand, type Brand } from "./brand.ts";
+import { strengthLabel } from "./result-sort.ts";
 
 export type CommsChannel = "quo_text" | "sona_call" | "site_message" | "lookup" | "note" | "approval" | "submit" | "system";
 
@@ -24,6 +27,28 @@ export type HomeStatus =
   | "suggested" | "accepted" | "site_message" | "messaged" | "answers_in" | "ok_to_call" | "called" | "verified"
   | "ready" | "submitted" | "declined" | "dropped" | "needs_person";
 
+/**
+ * What the cockpit shows beside a home's name. Only what the agent holds: a thing it does not know is absent,
+ * never a guess. No landlord detail and no margin is ever here.
+ */
+export interface CockpitFit {
+  /** 1, 2, 3…: the agent's own order among the homes shown. */
+  rank?: number;
+  /** The match score, 0 to 100. */
+  score?: number;
+  bedrooms?: number;
+  bathrooms?: number;
+  distanceMi?: number;
+  /** What the family is quoted, per day. */
+  ratePerDay?: number;
+  /** What the owner charges, per month. */
+  ownerMonthly?: number;
+  /** "ok", "no", or the words the agent holds. */
+  pets?: string;
+  /** When the home is free, in words. */
+  availability?: string;
+}
+
 export interface CockpitHome {
   homeKey: string;
   title: string;
@@ -34,6 +59,8 @@ export interface CockpitHome {
   lookupDone: boolean;
   draft: string | null;
   siteMessageSent: boolean;
+  /** Left out when the agent holds none of it. */
+  fit?: CockpitFit;
 }
 
 export type StepPhase = "done" | "now" | "later";
@@ -81,6 +108,56 @@ const BADGE: Record<HomeStatus, { label: string; tone: "ok" | "amber" | "info" |
   needs_person: { label: "Needs you", tone: "amber" },
 };
 export const statusBadge = (s: HomeStatus) => BADGE[s] ?? { label: s, tone: "muted" as const };
+
+// ---------------------------------------------------------------- a home's fit: rank, size, distance, rates, match
+/** Homes in the agent's order: ranked homes first, by rank; the rest after them, in the order they came. */
+export function byRank<T extends { fit?: { rank?: number } }>(homes: readonly T[]): T[] {
+  return homes
+    .map((h, i) => ({ h, i }))
+    .sort((a, b) => (a.h.fit?.rank ?? Infinity) - (b.h.fit?.rank ?? Infinity) || a.i - b.i)
+    .map((x) => x.h);
+}
+
+const tenth = (n: number) => String(Math.round(n * 10) / 10);
+const wholeDollars = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
+/** To the cent when there are cents: "$168.25", "$2,000". */
+const dollars = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })}`;
+const beds = (n: number) => (n === 0 ? "Studio" : `${tenth(n)} bd`);
+
+/** The rate to the family in full, to the cent: "$168.25 a day". */
+export const ratePerDayText = (rate: number) => `${dollars(rate)} a day`;
+
+/** The match score as shown: a whole number from 0 to 100, or null when the home has none. */
+export const fitScore = (fit: CockpitFit | undefined): number | null => (fit?.score === undefined ? null : Math.round(fit.score));
+
+/** The line under a home's name, "3 bd · 2 ba · 4.8 mi · $168/day", built only from what is known. Null when nothing is. */
+export function fitLine(fit: CockpitFit | undefined): string | null {
+  if (!fit) return null;
+  const parts = [
+    fit.bedrooms !== undefined ? beds(fit.bedrooms) : null,
+    fit.bathrooms !== undefined ? `${tenth(fit.bathrooms)} ba` : null,
+    fit.distanceMi !== undefined ? `${tenth(fit.distanceMi)} mi` : null,
+    fit.ratePerDay !== undefined ? `${wholeDollars(fit.ratePerDay)}/day` : null,
+  ].filter((p): p is string => p !== null);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+/** The detail list for the selected home: one row for each thing that is known, in this order, and no row for the rest. */
+export function fitRows(fit: CockpitFit | undefined): { label: string; value: string }[] {
+  if (!fit) return [];
+  const size = [fit.bedrooms !== undefined ? beds(fit.bedrooms) : null, fit.bathrooms !== undefined ? `${tenth(fit.bathrooms)} ba` : null].filter(Boolean).join(" · ");
+  const score = fitScore(fit);
+  const rows: [string, string | null][] = [
+    ["Size", size || null],
+    ["Distance", fit.distanceMi !== undefined ? `${tenth(fit.distanceMi)} mi` : null],
+    ["Pets", fit.pets === undefined ? null : fit.pets === "ok" ? "OK" : fit.pets === "no" ? "No pets" : fit.pets],
+    ["Available", fit.availability ?? null],
+    ["Owner rent", fit.ownerMonthly !== undefined ? `${dollars(fit.ownerMonthly)} a month` : null],
+    ["Rate to the family", fit.ratePerDay !== undefined ? ratePerDayText(fit.ratePerDay) : null],
+    ["Match", score !== null ? `${score} out of 100 · ${strengthLabel(score)}` : null],
+  ];
+  return rows.flatMap(([label, value]) => (value ? [{ label, value }] : []));
+}
 
 /**
  * The logo a comms line carries: Quo for its texts and for Sona's calls, the listing site for a site message
@@ -207,7 +284,38 @@ const STATUSES = new Set<HomeStatus>(["suggested", "accepted", "site_message", "
   "ready", "submitted", "declined", "dropped", "needs_person"]);
 const CHANNELS = new Set<CommsChannel>(["quo_text", "sona_call", "site_message", "lookup", "note", "approval", "submit", "system"]);
 
-/** Turns map_agent_cockpit's JSON into the response; anything malformed is dropped, never guessed. */
+/** A real number from `lo` to `hi`; anything else (text, NaN, out of range) is not a value. */
+const num = (v: unknown, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : undefined);
+/** One tidy line of text, cut to `max`; not text, or blank, is not a value. */
+const line = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max).trim() || undefined : undefined);
+
+/**
+ * Reads a home's `fit` as map_agent_cockpit hands it on (the agent's own keys). Every field is checked on its
+ * own: a bad one is left out and the rest are kept; a key this does not know is dropped. The score is held to
+ * 0 to 100. Undefined when nothing usable is left.
+ */
+export function toCockpitFit(v: unknown): CockpitFit | undefined {
+  if (!isRow(v)) return undefined;
+  const pets = line(v.pets, 60);
+  const read: CockpitFit = {
+    rank: typeof v.rank === "number" && Number.isInteger(v.rank) && v.rank >= 1 && v.rank <= 9999 ? v.rank : undefined,
+    score: typeof v.score === "number" && Number.isFinite(v.score) ? Math.min(100, Math.max(0, v.score)) : undefined,
+    bedrooms: num(v.bedrooms, 0, 50),
+    bathrooms: num(v.bathrooms, 0, 50),
+    distanceMi: num(v.distance_mi, 0, 10_000),
+    ratePerDay: num(v.rate_per_day, 0.01, 1_000_000),
+    ownerMonthly: num(v.owner_monthly, 0.01, 10_000_000),
+    pets: pets && pets.toLowerCase() !== "unknown" ? pets : undefined,   // "unknown" is not an answer: no row is shown for it
+    availability: line(v.availability, 120),
+  };
+  const fit = Object.fromEntries(Object.entries(read).filter(([, x]) => x !== undefined)) as CockpitFit;
+  return Object.keys(fit).length ? fit : undefined;
+}
+
+/**
+ * Turns map_agent_cockpit's JSON into the response; anything malformed is dropped, never guessed.
+ * Homes come back in the agent's order (`byRank`) when it ranked them, else in the order they were given.
+ */
 export function toCockpitResponse(data: unknown): CockpitResponse {
   if (!isRow(data) || data.ok !== true || data.found !== true) return { ...COCKPIT_OFF, enabled: true };
   const approvals: CockpitResponse["approvals"] = {};
@@ -216,14 +324,14 @@ export function toCockpitResponse(data: unknown): CockpitResponse {
     const v = data.approvals[key];
     if (typeof v === "string" && APPROVALS.has(v)) approvals[key] = v as ApprovalValue;
   }
-  const homes: CockpitHome[] = (Array.isArray(data.homes) ? data.homes : []).filter(isRow).flatMap((h) => {
+  const homes: CockpitHome[] = byRank((Array.isArray(data.homes) ? data.homes : []).filter(isRow).flatMap((h) => {
     const key = str(h.home_key), status = str(h.status) as HomeStatus | null;
     if (!key || !status || !STATUSES.has(status)) return [];
-    const src = str(h.source);
+    const src = str(h.source), fit = toCockpitFit(h.fit);
     return [{ homeKey: key, title: str(h.title) ?? key, source: (src && SOURCES.has(src) ? src : "other") as CockpitHome["source"], status,
               listingUrl: str(h.listing_url), hasPhone: h.has_phone === true, lookupDone: h.lookup_done === true, draft: str(h.draft),
-              siteMessageSent: h.site_message_sent === true }];
-  });
+              siteMessageSent: h.site_message_sent === true, ...(fit ? { fit } : {}) }];
+  }));
   const comms: CommsRow[] = (Array.isArray(data.comms) ? data.comms : []).filter(isRow).flatMap((c) => {
     const ch = str(c.channel) as CommsChannel | null, at = str(c.at), summary = str(c.summary);
     if (!ch || !CHANNELS.has(ch) || !at || !summary) return [];

@@ -68,6 +68,22 @@ Nearsite has no API, so a hosted automated browser does the typing under one sav
 
 `migrations/003_comms_and_assignments.sql` adds `agent_comms` (one line per text, call, site message, lookup, note, approval and submit; lines are never changed or deleted) and `agent_assignments` (claim to searcher). The harness and the runtime write a line for each event, once: a replay adds nothing. With a switch off, a text, call or submit is logged as **held**, never as sent. If a write to the log fails, the lines wait in the claim's state and are written on the next step; a claim that has already finished when the database recovers does not retry them, so check the log's last lines for a finished claim after any database outage. The map's cockpit reads both tables when they exist.
 
+## What the map is shown for each home
+
+The row the agent writes to `agent_state` for the map (`harness.projection`, the same from every store) holds, per home: the step it is at, its title and where it came from, the drafted first message, whether a lookup was done, and the landlord's number as its last four digits only. It also holds `fit`, the few things the cockpit shows beside the home's name:
+
+| Key | What it is |
+|-----|------------|
+| `rank` | 1, 2, 3…: the agent's own order among the homes the cockpit lists (nothing against it first, then the higher score; a tie keeps the listing order) |
+| `score` | The rubric score, 0 to 100 |
+| `bedrooms`, `bathrooms`, `distance_mi` | As the agent holds them; what the landlord confirmed wins over the listing |
+| `rate_per_day` | What the family is quoted per day. Only with real pricing (never while pricing is marked as example) and a known owner rent |
+| `owner_monthly` | The owner's monthly rent |
+| `pets` | `ok`, `no`, or the words the agent holds |
+| `availability` | In words: the landlord's dates, else the landlord's no, else the listing's dates, else the landlord's yes, else the listing's words |
+
+A value the agent does not hold is left out, never guessed. Nothing else about the home is in the row: no landlord name, email or full number, no notes and no margin.
+
 ## Before go-live
 
 `python3 scripts/preflight.py` prints go or no-go for each thing go-live needs (real pricing, the approver's Slack id, the outreach number, the proposal contact, the browser profile, the migrations). On the committed config it is no-go by design. The steps themselves are in [`docs/GO-LIVE-RUNBOOK.md`](../docs/GO-LIVE-RUNBOOK.md) and start only on the owner's word.

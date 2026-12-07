@@ -21,9 +21,11 @@ from pathlib import Path
 
 import pytest
 
+from nearsite_core import config
 from nearsite_core import graph as G
 from nearsite_core import harness as H
 from nearsite_core import messages
+from nearsite_core import pricing
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "db"))
@@ -247,7 +249,7 @@ def test_the_row_keeps_every_field_it_had_and_adds_what_the_cockpit_reads(walked
     assert s["held"] == sorted(s["held"]) and len(s["held"]) == len(set(s["held"])) == 4
     assert sorted(s["homes"]) == sorted(h["home_key"] for h in FX.homes())
     for hk, h in s["homes"].items():
-        assert sorted(h) == ["draft", "facts", "home", "label", "status", "waiting_on"], hk
+        assert sorted(h) == ["draft", "facts", "fit", "home", "label", "status", "waiting_on"], hk
         assert sorted(h["home"]) == ["address", "listing_url", "source", "title"], hk
         assert sorted(k for k in h["facts"] if k != "landlord_phone") == ["draft_message", "lookup_done", "site_message_sent"], hk
         assert h["draft"] == h["facts"]["draft_message"], hk
@@ -273,7 +275,121 @@ def test_a_claim_with_nothing_on_it_yet_still_makes_a_row():
     assert H.projection({"stage": "outreach", "homes": {"h1": h}})["homes"]["h1"] == {
         "status": "accepted", "label": G.HOME_NODES["accepted"].label, "waiting_on": None, "draft": None,
         "home": {"title": None, "address": None, "source": "internal", "listing_url": None},
-        "facts": {"lookup_done": False, "site_message_sent": False, "draft_message": None}}
+        "facts": {"lookup_done": False, "site_message_sent": False, "draft_message": None}, "fit": {}}
+
+
+# ================================================================ what the cockpit shows beside a home's name
+def fit_of(home_held: dict, facts: dict | None = None, cfg=None, claim: dict | None = None, status: str = "accepted") -> dict:
+    c = {"stage": "outreach", "claim": claim or FX.record(), "homes": {"h1": {"status": status, "home": home_held, "facts": facts or {}}}}
+    return H.projection(c, None, cfg)["homes"]["h1"]["fit"]
+
+
+def test_each_home_carries_what_the_cockpit_shows_beside_its_name_the_same_in_every_store(walked, c):
+    rate = lambda owner: pricing.quote(FX.record(), {"owner_monthly": owner}, c).quote_per_day  # noqa: E731
+    assert rate(2000) > 0 and rate(2150) > rate(2000)
+    want = {
+        # the landlord's own yes is the newest word on availability
+        "ours-1": {"rank": 2, "score": 88, "bedrooms": 3, "bathrooms": 2, "distance_mi": 3.2, "rate_per_day": rate(2000), "owner_monthly": 2000,
+                   "pets": "ok", "availability": "Yes, the landlord confirmed it"},
+        # nobody picked it: the cockpit does not list it, so it has no place in the order
+        "ours-2": {"score": 79, "bedrooms": 2, "bathrooms": 2, "distance_mi": 5.6, "rate_per_day": rate(2000), "owner_monthly": 2000, "pets": "ok"},
+        "ff-1": {"rank": 1, "score": 91.5, "bedrooms": 2, "bathrooms": 1.5, "distance_mi": 4.1, "rate_per_day": rate(2150), "owner_monthly": 2150,
+                 "pets": "ok", "availability": "Available now"},
+        "ff-2": {"rank": 3, "score": 84, "bedrooms": 2, "bathrooms": 2, "distance_mi": 4.4, "rate_per_day": rate(2000), "owner_monthly": 2000,
+                 "pets": "ok", "availability": "From 1 Dec 2026 to 31 Mar 2027"},
+        # the same score as ff-2: the order the agent listed them in decides; pets are not known, so nothing is said
+        "zl-1": {"rank": 4, "score": 84, "bedrooms": 2, "bathrooms": 2, "distance_mi": 6, "rate_per_day": rate(2000), "owner_monthly": 2000},
+        # the top score, with something against it: last
+        "other-1": {"rank": 5, "score": 95, "bedrooms": 2, "bathrooms": 2, "distance_mi": 7.5, "rate_per_day": rate(2000), "owner_monthly": 2000, "pets": "no"},
+        # declined and never scored: no place, no score
+        "no-1": {"bedrooms": 2, "bathrooms": 2, "distance_mi": 9.9, "rate_per_day": rate(2000), "owner_monthly": 2000, "pets": "ok"},
+    }
+    got = rows(walked)
+    assert len(got) >= 2
+    for name, row in got.items():
+        assert {hk: h["fit"] for hk, h in row["state"]["homes"].items()} == want, name
+
+
+def test_what_the_agent_does_not_hold_is_left_out_of_fit_and_never_guessed(c):
+    assert fit_of({}) == fit_of({}, cfg=c) == {}                                                 # nothing known: nothing said
+    assert H.FIT_KEYS == ("rank", "score", "bedrooms", "bathrooms", "distance_mi", "rate_per_day", "owner_monthly", "pets", "availability")
+    for junk in (None, "", "three", True, False, float("nan"), float("inf"), -1, [], {}, "1e999"):
+        held = {"score": junk, "bedrooms": junk, "bathrooms": junk, "distance_mi": junk, "owner_monthly": junk, "monthly_rate": junk,
+                "pets_ok": junk if not isinstance(junk, bool) else None, "pets": junk if not isinstance(junk, str) else "", "availability": junk if not isinstance(junk, str) else ""}
+        assert fit_of(held, {"bedrooms": junk, "available_from": junk if not isinstance(junk, str) else ""}, cfg=c) == {}, junk
+    assert fit_of({"score": 100.01}) == fit_of({"score": 140}) == fit_of({"score": -0.5}) == {}  # not a score: left out, never pulled into range
+    assert fit_of({"score": 0}) == {"rank": 1, "score": 0} and fit_of({"score": "71.5"}) == {"rank": 1, "score": 71.5}
+    assert fit_of({"bedrooms": 0, "bathrooms": "1.5", "distance_mi": 0}) == {"bedrooms": 0, "bathrooms": 1.5, "distance_mi": 0}   # a studio, a home next door
+    assert fit_of({"distance_mi": 4.8349}) == {"distance_mi": 4.83}
+    # Pets: the agent's yes or no, else the words it holds, else nothing. It never writes "unknown".
+    assert fit_of({"pets_ok": True}) == {"pets": "ok"} and fit_of({"pets_ok": False}) == {"pets": "no"}
+    assert fit_of({"pets": " Cats only,\n by request "}) == {"pets": "Cats only, by request"}
+    assert fit_of({"pets_ok": None}) == fit_of({"pets_ok": "yes"}) == {}
+    assert fit_of({"pets_ok": False}, {"pets_ok": True}) == {"pets": "ok"}                       # what the landlord confirmed wins
+    # Availability: the dates, else the landlord's yes or no, else the listing's words.
+    assert fit_of({"availability": "Available now"}) == {"availability": "Available now"}
+    assert fit_of({"availability": "Available now"}, {"available": False}) == {"availability": "No, the landlord says it is not free"}
+    assert fit_of({"availability": "Available now"}, {"available": True, "available_from": "2026-12-05"}) == {"availability": "From 5 Dec 2026"}
+    # the listing's dates are older than the landlord's no, so they never hide it; the landlord's own dates still show
+    assert fit_of({"available_from": "2026-12-01", "available_to": "2027-03-31"}, {"available": False}) == {"availability": "No, the landlord says it is not free"}
+    assert fit_of({"available_from": "2026-12-01"}, {"available": False, "available_from": "2027-01-15"}) == {"availability": "From 15 Jan 2027"}
+    assert fit_of({"available_from": "2026-12-01", "available_to": "2027-03-31"}, {"available": True}) == {"availability": "From 1 Dec 2026 to 31 Mar 2027"}
+    assert fit_of({"available_to": "2027-02-28T00:00:00"}) == {"availability": "Until 28 Feb 2027"}
+    assert fit_of({"available_from": "early December"}) == {"availability": "From early December"}
+    assert fit_of({"availability": "x" * 300})["availability"] == "x" * 80
+    # The landlord's own word on size and rent is newer than the listing's.
+    assert fit_of({"bedrooms": 2, "owner_monthly": 2000}, {"bedrooms": 3, "owner_monthly": 2100}) == {"bedrooms": 3, "owner_monthly": 2100}
+    assert fit_of({"monthly_rate": 1900}) == {"owner_monthly": 1900}
+
+
+def test_the_rate_to_the_family_is_only_there_with_real_pricing_and_a_known_rent(c):
+    example = config.load(config.CONFIG_PATH)
+    assert example["pricing"]["_example"] is True and "_example" not in c["pricing"]
+    held = {"owner_monthly": 2000, "bedrooms": 2}
+    quoted = pricing.quote(FX.record(), held, c)
+    assert fit_of(held, cfg=c) == {"bedrooms": 2, "rate_per_day": quoted.quote_per_day, "owner_monthly": 2000}
+    assert fit_of(held, {"owner_monthly": 2100}, cfg=c)["rate_per_day"] == pricing.quote(FX.record(), {"owner_monthly": 2100}, c).quote_per_day
+    for no_rate in (fit_of(held, cfg=example), fit_of(held), fit_of({"bedrooms": 2}, cfg=c), fit_of(held, cfg={**c, "pricing": None}),
+                    fit_of(held, cfg={**c, "pricing": {}}), fit_of(held, cfg={**c, "pricing": {**c["pricing"], "month_days": 0}})):
+        assert "rate_per_day" not in no_rate, no_rate
+    # Only the daily rate comes out of the quote: not the margin, not what is kept after fees, not the monthly figure.
+    text = json.dumps(fit_of(held, cfg=c))
+    for inside in (quoted.markup_monthly, quoted.net_monthly, quoted.quote_monthly, quoted.one_time_markup):
+        assert inside not in (quoted.quote_per_day, 2000, 2) and str(inside) not in text, inside
+
+
+def test_rank_is_the_agents_own_order_among_the_homes_the_cockpit_lists():
+    h = lambda status, score=None, **kept: {"status": status, "home": {"score": score, "listing_phone": "+15550100009", **kept}, "facts": {}}  # noqa: E731
+    homes = {"a": h("accepted", 70), "b": h("suggested", 99), "c": h("messaged", 90), "d": h("declined", 95), "e": h("verified", 90),
+             "f": h("ready", 99, blockers=["a made-up reason"]), "g": h("accepted"), "i": h("needs_person", "81.5"), "j": h("dropped", 60)}
+    c = {"stage": "outreach", "homes": homes}
+    assert H.ranks(c) == {"c": 1, "e": 2, "i": 3, "a": 4, "j": 5, "f": 6}
+    shown = {k: v["fit"].get("rank") for k, v in H.projection(c)["homes"].items()}
+    assert shown == {"a": 4, "b": None, "c": 1, "d": None, "e": 2, "f": 6, "g": None, "i": 3, "j": 5}
+    assert H.ranks({"stage": "new"}) == H.ranks({"stage": "new", "homes": {}}) == {}
+    homes["b"]["status"] = "accepted"                                                             # a person picks it: it takes its place
+    assert H.ranks(c) == {"b": 1, "c": 2, "e": 3, "i": 4, "a": 5, "j": 6, "f": 7}
+
+
+def test_nothing_private_gets_into_fit(walked, c):
+    notes = "Made-up private note: gate code 0000, ask for the back door key."
+    stuffed = {"score": 80, "bedrooms": 2, "owner_monthly": 2000, "pets": "Small dogs", "availability": "Available now",
+               "landlord_name": FX.LANDLORD, "landlord_email": FX.EMAIL, "landlord_phone": "+15550100011", "listing_phone": "+15550100012",
+               "notes": notes, "description": notes, "host_name": FX.LANDLORD, "reasons": [notes], "blockers": [notes], "to_confirm": [notes],
+               "markup_monthly": 123456, "net_monthly": 234567, "margin": 345678, "owner_deposit": 456789, "address": FX.ADDRESS}
+    facts = {"landlord_name": FX.LANDLORD, "landlord_email": FX.EMAIL, "landlord_phone": "+15550100014", "found_phone": "+15550100015",
+             "notes": notes, "call_summary": notes, "markup_monthly": 123456, "management_ok_markup": True, "available": True}
+    fit = fit_of(stuffed, facts, cfg=c)
+    assert sorted(fit) == sorted(["rank", "score", "bedrooms", "rate_per_day", "owner_monthly", "pets", "availability"])
+    text = json.dumps(fit)
+    for hidden in (FX.LANDLORD, FX.EMAIL, "555010", "note", "gate", "123456", "234567", "345678", "456789", "Example Pine"):
+        assert hidden not in text, hidden
+    # In every store's row: fit holds only its own keys, each a plain number or a short line of text.
+    for name, row in rows(walked).items():
+        for hk, h in row["state"]["homes"].items():
+            assert set(h["fit"]) <= set(H.FIT_KEYS), (name, hk)
+            for k, v in h["fit"].items():
+                assert (isinstance(v, str) and 0 < len(v) <= 80) if k in ("pets", "availability") else (type(v) in (int, float)), (name, hk, k)
 
 
 @pytest.mark.parametrize("held, shown", [

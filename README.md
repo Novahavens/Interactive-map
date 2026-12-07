@@ -491,10 +491,12 @@ Nothing is submitted without the approval and a one-time ticket.
 ### What the cockpit shows for one claim
 
 - **Search furnished homes**: the claim's switch, and who turned it on and when.
-- **Assigned homes**, each with a status (*Suggested*, *Assigned*, *Site message ready*, *Texted, waiting*, *Replied*, *Replied with number*, *Called, checking*, *Verified by call*, *Ready to approve*, *Submitted*, *Declined*, *Dropped*, *Needs you*) and a contact ladder: text, reply with a number, call, verified.
+- **Assigned homes**, in the agent's own order, each with a status (*Suggested*, *Assigned*, *Site message ready*, *Texted, waiting*, *Replied*, *Replied with number*, *Called, checking*, *Verified by call*, *Ready to approve*, *Submitted*, *Declined*, *Dropped*, *Needs you*) and a contact ladder: text, reply with a number, call, verified.
+- **What is known about each home**: its rank, bedrooms and bathrooms, distance, the rate to the family per day and its match score out of 100 on the row. The selected home also lists pets, availability and the owner's monthly rent. Each is shown only when the agent holds it; nothing is guessed. No landlord name, email, full number, notes or margin reaches the map.
+- **Drop this home**, on a home marked *Needs you*, and only while the agent's own panel (`agentGraph`) is on. It records the same drop that panel does. With only `cockpit` on it is not shown.
 - **Send all**, for the site messages that are ready. Shows what was left out and why. The extension opens each listing and fills the draft. Its own send setting is off to begin with, so a person presses Send and then marks the home as sent; with the setting on, the extension presses Send once per listing.
 - **Comms log**: every text, site message, reply, call, note and approval, newest last. Each line carries the logo of the service it ran on (Quo, Furnished Finder, Zillow).
-- **Approval**: where William's approval stands for the claim.
+- **Approval**: the homes that passed the checker, each with its rate per day, and where William's approval stands for the claim.
 
 <p align="center">
   <img alt="Claims drawer and list with the search switch and option counts" src="docs/screenshots/claims-drawer.jpg" width="100%">
