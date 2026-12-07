@@ -12,7 +12,7 @@
 [![monday.com](https://img.shields.io/badge/monday.com-system%20of%20record-FF3D57?logo=mondaydotcom&logoColor=white)](https://novahavens-company.monday.com/boards/18415735059)
 [![Google Maps](https://img.shields.io/badge/Google%20Maps-JS%20%2B%20Places%20(New)-4285F4?logo=googlemaps&logoColor=white)](https://developers.google.com/maps/documentation/javascript)
 
-[**Open the map**](https://nova-havens-map.vercel.app) · [▶ Tutorial](https://nova-havens-map.vercel.app/video/property-map-tutorial.mp4) · [Status](#-status-board) · [Map tour](#-map-tour-every-function) · [Quo](#-quo-calls-texts-and-the-contact-log) · [External searches](#-outside-homes-and-phone-numbers) · [TinyFish](#-tinyfish-nearsite-submit) · [Claim assignment](#-who-works-which-claim) · [Run it locally](#-run-it-locally) · [Deploy](#-deploying) · [Troubleshooting](#-troubleshooting)
+[**Open the map**](https://nova-havens-map.vercel.app) · [Start here](#-start-here) · [▶ Tutorial](https://nova-havens-map.vercel.app/video/property-map-tutorial.mp4) · [Status](#-status-board) · [Map tour](#-map-tour-every-function) · [Quo](#-quo-calls-texts-and-the-contact-log) · [External searches](#-outside-homes-and-phone-numbers) · [TinyFish](#-tinyfish-nearsite-submit) · [Claim assignment](#-who-works-which-claim) · [Run it locally](#-run-it-locally) · [Deploy](#-deploying) · [Troubleshooting](#-troubleshooting)
 
 <br>
 
@@ -38,6 +38,106 @@
 
 ---
 
+## 🚦 Start here
+
+For a person or an AI agent picking this repo up cold. Read this section first; it tells you what is live, what to read, where each part lives and what you may not do.
+
+### What this repo is
+
+One Next.js app (the **property map**) plus one Python plugin (the **claims agent**, in `nearsite-agent/`). Together they take a housing claim from arrival to a submitted option. The map is live. The claims agent is built and switched off.
+
+### Where things stand (7 Dec 2026)
+
+- **Live:** the map, Quo call and text, claim intake, and the home scoring in the database (the rubric, applied 7 Dec 2026).
+- **Built and off:** the housing-agent features, the cockpit, the claims agent, landlord texts and AI calls, Send all, the Slack approval, the Nearsite submit.
+- **Not applied:** six database migrations for the agent and the cockpit ([Database status](#-database-status)).
+- **Go-live** starts only when the owner says **"ready to switch on"**, and then follows [docs/GO-LIVE-RUNBOOK.md](docs/GO-LIVE-RUNBOOK.md) one step at a time.
+
+### Read in this order
+
+| # | File | What it gives you |
+|---|---|---|
+| 1 | [`CLAUDE.md`](CLAUDE.md) (same text in [`AGENTS.md`](AGENTS.md)) | The working rules and every past decision with its reason |
+| 2 | This README | What each part does, the routes, the data, how to run it |
+| 3 | [`docs/GO-LIVE-RUNBOOK.md`](docs/GO-LIVE-RUNBOOK.md) | The go-live steps S0 to S8, the kill switches, the undo for each step |
+| 4 | [`docs/PRD-hands-off-go-live.md`](docs/PRD-hands-off-go-live.md) | The build spec for the claims agent, with requirement ids |
+| 5 | [`docs/HANDS-OFF-CLAIMS-FLOW.md`](docs/HANDS-OFF-CLAIMS-FLOW.md) | The agreed flow in plain words, and who decides what |
+| 6 | [`docs/scoring-rubric.md`](docs/scoring-rubric.md) | How homes are ranked, and what changed in the database |
+| 7 | [`nearsite-agent/README.md`](nearsite-agent/README.md) | The claims agent: layout, safety gate, how to verify |
+| 8 | [`.10x/status.md`](.10x/status.md) | Step-by-step history of what was built and checked |
+
+### Rules that always apply
+
+- **This repo is public.** No secrets, phone numbers, people's ids or business figures in code, commits, pull requests or docs.
+- **Nothing goes live without the owner's word.** That covers migrations, settings, deploys, switches and any run against the real Nearsite.
+- **Pull requests open as drafts** and merge only when the owner says so. `main` deploys to production.
+- **Commits and pull request text name no AI model.**
+- **Never change options that people added by hand on the Monday boards.**
+- **Passwords and keys go into each service's own settings page**, never into a chat, a commit or a doc.
+- **Committed agent settings keep every live switch off** and the pricing marked as an example. CI fails otherwise.
+
+### Where each part lives
+
+| Part | Where | Start with |
+|---|---|---|
+| The map (pages, API routes) | `app/`, `components/`, `lib/` | `components/MapApp.tsx`, `app/api/` |
+| Feature switches | `lib/features.ts`, `lib/feature-keys.ts` | `featureOn(...)` reads `MAP_FEATURES` |
+| Cockpit and search switch | `components/cockpit/`, `lib/cockpit.ts`, `lib/search-switch.ts`, `lib/agent-graph.ts` | `components/cockpit/ClaimCockpit.tsx` |
+| Cockpit and agent routes | `app/api/claim/[claimId]/cockpit`, `agent`, `search-switch`; `app/api/claims/search-switch` | [API routes](#-api-routes) |
+| Claims agent engine | `nearsite-agent/lib/nearsite_core/` | `harness.py` (steps), `runtime.py`, `checker.py`, `rubric.py` |
+| Safety gate | `nearsite-agent/hooks/live_gate.py`, `hooks.json` | The docstring at the top of `live_gate.py` |
+| Agent commands | `nearsite-agent/scripts/` | `ns.py` (the CLI), `preflight.py`, `verify_all.sh`, `dry_run.py` |
+| Agent skills and sub-agents | `nearsite-agent/skills/`, `nearsite-agent/agents/` | `skills/nearsite-orchestrator/SKILL.md` |
+| Agent settings | `nearsite-agent/config/agent-config.json` | Real values live in a private overlay, never here |
+| Nearsite submit | `nearsite-agent/lib/nearsite_core/browser_submit.py`, `skills/nearsite-submit/` | `skills/nearsite-submit/references/forms.md` |
+| Slack approval handler | `nearsite-agent/handlers/slack-approvals/` | `logic.mjs` |
+| Messenger extension (Send all) | `nearsite-agent/extension/` | `README.md` in that folder |
+| Database changes for the map | `supabase/migrations/` | [Database status](#-database-status) |
+| Database changes for the agent | `nearsite-agent/migrations/` | `001`, `002`, `003` |
+| Edge functions | `supabase/functions/` | `monday-webhook`, `property-locate` |
+| Tests | `tests/` (map), `nearsite-agent/tests/` (agent) | [Checks](#how-to-check-your-work) below |
+| CI | `.github/workflows/ci.yml` | Two jobs: *Map* and *Nearsite agent* |
+
+### How to check your work
+
+Run these before every push. All of them work with no secrets and send nothing.
+
+```bash
+npm ci
+npm run typecheck
+npm run test:unit
+npm run build
+
+pip install -r nearsite-agent/requirements-dev.txt
+bash nearsite-agent/scripts/verify_all.sh      # every agent check, ends with ALL CHECKS PASSED
+python3 nearsite-agent/scripts/preflight.py    # go or no-go for go-live; no-go on the committed settings by design
+```
+
+Production health: `GET https://nova-havens-map.vercel.app/api/health` answers `ok` and lists every feature switch.
+
+### Outside services this repo talks to
+
+An agent needs access to these to do more than read code. The ids here are not secrets; keys and sign-ins are never in the repo.
+
+| Service | Used for | Which one |
+|---|---|---|
+| GitHub | Code, pull requests, CI | `Novahavens/Interactive-map` |
+| Vercel | Hosting, settings (`MAP_FEATURES`), deploys | Team `nova-havens`, project `nova-havens-map` |
+| Supabase | Database and edge functions | Project `nmandvqfuwvqxeabptjd` |
+| monday.com | Claims and property boards (the source of truth) | [Data sources](#-data-sources) |
+| Quo | Calls, texts, AI calls | [Quo](#-quo-calls-texts-and-the-contact-log) |
+| n8n | Claim intake and the Nearsite workflows | Address kept out of this repo |
+| TinyFish | Automated browser for the Nearsite submit | [TinyFish](#-tinyfish-nearsite-submit) |
+| Slack | The approver's Approve button | [Runbook](docs/GO-LIVE-RUNBOOK.md) S7 |
+
+### First moves for an agent
+
+1. Read the files in the table above, in order.
+2. Confirm the state yourself, read-only: production health, open pull requests, which migrations are applied.
+3. Tell the owner what you found and what you plan to do. Then wait for their word before changing anything outside this repo.
+
+---
+
 ## 🧭 At a glance
 
 | 1 · Find | 2 · Shortlist | 3 · Send |
@@ -55,13 +155,14 @@ Behind the scenes:
 
 ## 📊 Status board
 
-Checked on 4 Dec 2026 against the live `/api/health`, which answers `ok` with every housing-agent switch off. Everything in the hands-off flow is now built and switched off; turning it on is the [go-live runbook](docs/GO-LIVE-RUNBOOK.md), which starts on the owner's word.
+Checked on 7 Dec 2026 against the live `/api/health`, which answers `ok` with every housing-agent switch off. Everything in the hands-off flow is now built and switched off; turning it on is the [go-live runbook](docs/GO-LIVE-RUNBOOK.md), which starts on the owner's word.
 
 | Part | State | How to turn it on |
 |---|---|---|
 | Map, claims drawer, filters, pins, property panel | ✅ **Live** | — |
 | Add to claim · Send summary · Edit listing · Report bad link | ✅ **Live** | — |
 | Quo: Call / Text, contact history, Last Contact Date, Owner said | ✅ **Live** | Contact history needs `QUO_API_KEY` |
+| Home scoring in the database (the [rubric](#-how-homes-are-ranked)) | ✅ **Live** since 7 Dec 2026 | — |
 | Housing agent: outside homes, Best match, chat, add outside, submit status, Mine / All, Nearsite tab, Find phone, text templates | ⏸ Built, **off** | `MAP_FEATURES` ([details](#-housing-agent-switched-off)) |
 | Claims-agent step on the map (`agentGraph`) | ⏸ Built, **off**. Migration **not applied** | `MAP_FEATURES` + migration ([runbook](docs/GO-LIVE-RUNBOOK.md) S1, S2) |
 | Hands-off cockpit and *Search furnished homes* (`cockpit`) | ⏸ Built, **off**. Two migrations **not applied** | `MAP_FEATURES` names `cockpit` (`all` leaves it off) + migrations ([runbook](docs/GO-LIVE-RUNBOOK.md) S1, S2) |
@@ -75,6 +176,7 @@ Checked on 4 Dec 2026 against the live `/api/health`, which answers `ok` with ev
 
 ## 🗂️ Contents
 
+- [Start here](#-start-here)
 - [Map tour](#-map-tour-every-function) · [Quo](#-quo-calls-texts-and-the-contact-log) · [Outside homes and phone numbers](#-outside-homes-and-phone-numbers) · [TinyFish](#-tinyfish-nearsite-submit) · [Who works which claim](#-who-works-which-claim)
 - [Housing agent](#-housing-agent-switched-off) · [Claims agent and cockpit](#-claims-agent-and-cockpit-switched-off) · [How homes are ranked](#-how-homes-are-ranked)
 - [How it works](#-how-it-works) · [API routes](#-api-routes) · [Data sources](#-data-sources) · [Database status](#-database-status)
@@ -533,7 +635,7 @@ The full procedure, with a check and an undo for every step, is [docs/GO-LIVE-RU
 
 ## ⚖️ How homes are ranked
 
-The claims agent ranks homes with this rubric. Every home gets a score out of 100, from six parts. The map's *Best match* sort is different: it shows the matcher's scores from the database (`map_claim_scores`), which are not this rubric.
+Homes are ranked with one rubric, in two places: the claims agent (`nearsite-agent/lib/nearsite_core/rubric.py`) and the two database matchers behind the map (`nearsite_match_claim`, `typed_match_claim`). Every home gets a score out of 100, from six parts. The map's *Best match* sort shows the matchers' scores through `map_claim_scores`. A test checks the database functions against the agent's code, so the two cannot drift apart.
 
 | Part | Weight | In short |
 |---|---|---|
@@ -544,11 +646,13 @@ The claims agent ranks homes with this rubric. Every home gets a score out of 10
 | **Needs** | **10** | Each need met, unknown or missing. Pets, stairs, parking, washer/dryer, fenced yard, garage, school, furnishing |
 | **Margin** | **5** | After Nearsite fees. Between equal homes, the one that pays us better goes first |
 
-**Hard filters** drop a home rather than ranking it lower: too few bedrooms, pets refused, not free by move-in (or free 7 or more days after it), or a margin below zero.
+**Hard filters.** In the agent these block a home: too few bedrooms, pets refused, not free by move-in (or free 7 or more days after it), or a rent above what the client pays. In the database matchers the same homes rank last.
+
+**Thin margin.** A margin under the floor is flagged, not ranked last. The first ten places on a claim go to the ten best homes that clear the floor; after that a thin home keeps its place by score.
 
 The weights come from six months of our own closed claims, not from opinion. Full formulas and known data gaps: [docs/scoring-rubric.md](docs/scoring-rubric.md).
 
-The agent uses `scoring.model: evidence-v2`. `v1`, the first hand-set weights, is kept for comparison. **The agent stays off until William has reviewed the rubric.**
+The agent uses `scoring.model: evidence-v2`. `v1`, the first hand-set weights, is kept for comparison. The owner adopted the rubric on 7 Dec 2026, and the database matchers were changed the same day (`supabase/migrations/20261207_map_score_rubric.sql`). The earlier matchers are kept in the database as `_pre_rubric` copies for a one-step undo.
 
 ---
 
@@ -666,11 +770,23 @@ sequenceDiagram
 │   ├── map-agent.ts · agent-chat.ts · features.ts · feature-keys.ts    # housing agent
 │   ├── cockpit.ts · search-switch.ts           # cockpit rules and the search switch
 │   └── supabase.ts · google.ts · types.ts
-├── supabase/                                   # edge functions and migrations
+├── supabase/
+│   ├── migrations/                             # the map's database changes, see Database status
+│   └── functions/                              # edge functions: monday-webhook, property-locate, landlord-webhook, ...
 ├── nearsite-agent/                             # claims agent (Python, LangGraph), switched off
-├── docs/                                       # Quo, listing edits, cockpit flow, scoring rubric, PRDs, screenshots
+│   ├── lib/nearsite_core/                      # engine: harness, runtime, checker, rubric, comms, browser_submit, approvals
+│   ├── hooks/live_gate.py                      # the safety gate on every outward step
+│   ├── scripts/                                # ns.py (CLI), preflight.py, verify_all.sh, dry_run.py
+│   ├── skills/ · agents/                       # what the agent follows at each step
+│   ├── migrations/                             # 001 to 003, not applied
+│   ├── handlers/slack-approvals/               # the Approve button handler, not deployed
+│   ├── extension/                              # Chrome extension: Message landlord, Send all
+│   └── tests/                                  # pytest, plus tests/db on an in-memory Postgres
+├── docs/                                       # GO-LIVE-RUNBOOK, PRDs, HANDS-OFF-CLAIMS-FLOW, scoring-rubric, Quo, listing edits
 ├── tests/                                      # unit, browser (Playwright), api, sql (rolled back on live data)
-├── .10x/                                       # housing agent design notes
+├── .github/workflows/ci.yml                    # CI: Map job and Nearsite agent job
+├── .10x/                                       # build notes: status.md, specs, decisions, handoffs
+├── CLAUDE.md · AGENTS.md                       # working rules and past decisions, for any agent
 ├── legacy/                                     # retired AI Studio prototype (reference only)
 └── vercel.json · next.config.ts · .env.example
 ```
@@ -781,19 +897,20 @@ New or edited unmapped items start a run straight away, with a 30-second cron as
 
 ## 🗃️ Database status
 
-Checked against the live database on 3 Dec 2026. The migrations live in `supabase/migrations/`.
+Checked against the live database on 7 Dec 2026. The map's migrations live in `supabase/migrations/`, the agent's in `nearsite-agent/migrations/`.
 
 | Migration | What it is for | In the live database? | Notes |
 |---|---|---|---|
 | `20261126_map_agent.sql` (recorded as `map_agent_housing_read_functions`) | Housing agent read functions | ✅ Applied | Checked by `tests/sql/map-agent-rollback.sql` |
 | `landlord_address`, `landlord_replies` (26 Nov) | Landlord reply address fill | ✅ Applied | |
 | `20261201_road_distance.sql` | Road miles for *Distance to Loss* | ⚠️ **Applied, but its file is only on draft PR #35** | Not on `main`. This is why the Supabase Preview check fails on `main` ([Troubleshooting](#-troubleshooting)) |
+| `20261207_map_score_rubric.sql` | The two matchers score with the rubric | ✅ Applied 7 Dec 2026 | The earlier matchers are kept as `typed_match_claim_pre_rubric` and `nearsite_match_claim_pre_rubric`. Undo steps are in the file header |
 | `20261127_agent_graph.sql` | Claims-agent step on the map | ❌ Not applied | Needed for `agentGraph` |
 | `20261201_map_agent_cockpit.sql` | Read-only cockpit view | ❌ Not applied | Waits for approval: Will and Virginia to approve go-live, Fuzz to say go (per the file's header) |
 | `20261202_claim_search_switch.sql` | *Search furnished homes* switch | ❌ Not applied | Same approval gate. Rollback statements are in the file header |
-| `nearsite-agent/migrations/001_*.sql`, `002_harness_state.sql` | Approvals, outreach channels, agent state | ❌ Not applied | Written, not applied |
+| `nearsite-agent/migrations/001_*.sql`, `002_harness_state.sql`, `003_comms_and_assignments.sql` | Approvals, outreach channels, agent state, the comms log and who works each claim | ❌ Not applied | Runbook S1 |
 
-Every migration here is additive. None changes or drops what exists.
+Every migration here is additive except `20261207_map_score_rubric.sql`, which replaces the two matcher functions and keeps copies of the old ones. The six not yet applied are step S1 of the [runbook](docs/GO-LIVE-RUNBOOK.md).
 
 ---
 
@@ -1002,13 +1119,15 @@ One rule, in the database (`map_status_reason`, migration `20261022_map_status.s
 
 ### December 2026
 
-Everything here is merged to `main` and **switched off** until its switch is named in Vercel.
+Everything here is merged to `main`. All of it is **switched off** until its switch is turned on, except the home scoring, which is live.
 
 | | Change | PR |
 |---|---|---|
+| 🧮 | **The map's home scores follow the rubric**, live in the database since 7 Dec. A thin margin is flagged, not ranked last, and the first ten places go to homes that clear the margin floor | [#44](https://github.com/Novahavens/Interactive-map/pull/44), [#45](https://github.com/Novahavens/Interactive-map/pull/45) |
+| 🤝 | **The hands-off claims agent, complete and switched off.** Comms log and assignments, one claim id everywhere, go-live preflight and runbook, Nearsite submit behind a safety gate, Send all in the extension | [#42](https://github.com/Novahavens/Interactive-map/pull/42) |
 | 🧭 | **Hands-off claims cockpit in the map** (`cockpit`). The claim's homes, the contact ladder, the comms log and approval, the *Search furnished homes* switch per claim, and *Send all*. Migrations not applied | [#36](https://github.com/Novahavens/Interactive-map/pull/36), [#40](https://github.com/Novahavens/Interactive-map/pull/40) |
 | 👤 | **William is the only approver** for Nearsite submits (was two). Who approves is config, not code | [#37](https://github.com/Novahavens/Interactive-map/pull/37) |
-| 📊 | **Evidence-based scoring rubric.** Weights come from six months of closed claims. Draft for William's review. The agent stays off until he has reviewed it | [#38](https://github.com/Novahavens/Interactive-map/pull/38) |
+| 📊 | **Evidence-based scoring rubric.** Weights come from six months of closed claims. Adopted by the owner on 7 Dec 2026 | [#38](https://github.com/Novahavens/Interactive-map/pull/38) |
 | 🏷️ | **Logos** for Nearsite, Zillow, Furnished Finder and Quo, in the cockpit and the map key | [#39](https://github.com/Novahavens/Interactive-map/pull/39) |
 
 <details>
@@ -1052,13 +1171,14 @@ Everything here is merged to `main` and **switched off** until its switch is nam
 
 ## 📌 Roadmap
 
-**Shipped:** the map, claims drawer, pins and colours, Add to claim, Send summary, Edit listing, Report bad link, availability, Quo (call and text, contact history, contact log, Owner said), the housing agent (switched off), the cockpit (switched off), the evidence rubric (off), and William as the only approver.
+**Shipped:** the map, claims drawer, pins and colours, Add to claim, Send summary, Edit listing, Report bad link, availability, Quo (call and text, contact history, contact log, Owner said), the housing agent (switched off), the cockpit (switched off), the evidence rubric (live in the database matchers since 7 Dec 2026), the claims agent with its safety gate, preflight and runbook (off), and William as the only approver.
 
 **Waiting on a decision**
 
 - [ ] **Apply the cockpit and claims-agent migrations.** Waits for Will and Virginia to approve go-live and Fuzz to say go.
 - [ ] **Decide PR [#35](https://github.com/Novahavens/Interactive-map/pull/35) (road miles).** Its migration is already in the live database.
-- [ ] **Review the scoring rubric** (William). The agent stays off until he has.
+- [x] **Scoring rubric adopted** by the owner on 7 Dec 2026, and applied to the database matchers.
+- [ ] **Say "ready to switch on"** to start the [go-live runbook](docs/GO-LIVE-RUNBOOK.md).
 - [ ] **Confirm the outside-search sources:** Furnished Finder and Zillow only, or the wider list in the sourcing notes.
 
 **Next**
