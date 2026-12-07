@@ -61,21 +61,28 @@ def record() -> dict:
 
 
 def homes() -> list[dict]:
-    """Ours first, then listing sites. What each is for is said beside it."""
+    """Ours first, then listing sites. What each is for is said beside it. Each also carries what the sourcing
+    agent reports for a scored home (its score, its size, how far it is, the owner's rent, pets, availability),
+    so the row has something to show beside the home's name."""
     base = {"bedrooms": 2, "bathrooms": 2, "owner_monthly": 2000, "pets_ok": True, "availability": ""}
     rows = [
-        {"home_key": "ours-1", "source": "internal", "distance_mi": 3.2, "landlord_phone": NUMBERS[0]},               # texted; the landlord answers with a number
-        {"home_key": "ours-2", "source": "internal", "distance_mi": 5.6},                                             # nobody picks it: the cockpit leaves it out
+        {"home_key": "ours-1", "source": "internal", "distance_mi": 3.2, "landlord_phone": NUMBERS[0],                # texted; the landlord answers with a number
+         "score": 88, "bedrooms": 3},
+        {"home_key": "ours-2", "source": "internal", "distance_mi": 5.6, "score": 79},                                # nobody picks it: the cockpit leaves it out
         {"home_key": "ff-1", "source": "furnished_finder", "distance_mi": 4.1, "title": "Example cottage near the school",
-         "listing_url": "https://www.furnishedfinder.com/property/000001_1"},                                         # no number: a site message, not sent yet
+         "listing_url": "https://www.furnishedfinder.com/property/000001_1",                                          # no number: a site message, not sent yet
+         "score": 91.5, "bathrooms": 1.5, "owner_monthly": 2150, "availability": "Available now"},
         {"home_key": "ff-2", "source": "furnished_finder", "distance_mi": 4.4, "title": "Example duplex",
-         "listing_url": "https://www.furnishedfinder.com/property/000002_1", "listing_phone": NUMBERS[1]},            # the listing shows a number: a text
+         "listing_url": "https://www.furnishedfinder.com/property/000002_1", "listing_phone": NUMBERS[1],             # the listing shows a number: a text
+         "score": 84, "available_from": "2026-12-01", "available_to": "2027-03-31"},
         {"home_key": "zl-1", "source": "zillow", "distance_mi": 6.0, "title": "Example bungalow",
-         "listing_url": "https://www.zillow.com/homedetails/000003_zpid/"},                                           # no number: a person sends the site message
+         "listing_url": "https://www.zillow.com/homedetails/000003_zpid/",                                            # no number: a person sends the site message
+         "score": 84, "pets_ok": None},                                                                               # ties with ff-2; pets are not known
         {"home_key": "other-1", "source": "airbnb", "distance_mi": 7.5, "title": "Example loft",
-         "listing_url": "https://example.invalid/listing/4"},                                                         # another site; a lookup finds a number
+         "listing_url": "https://example.invalid/listing/4",                                                          # another site; a lookup finds a number
+         "score": 95, "blockers": ["a made-up reason against it"], "pets_ok": False},                                 # the top score, ranked last: something is against it
         {"home_key": "no-1", "source": "zillow", "distance_mi": 9.9, "title": "Example flat",
-         "listing_url": "https://www.zillow.com/homedetails/000005_zpid/"},                                           # a person says no: left out
+         "listing_url": "https://www.zillow.com/homedetails/000005_zpid/"},                                           # a person says no: left out; it was never scored
     ]
     return [{**base, "home_id": h["home_key"], **h} for h in rows]
 

@@ -199,6 +199,53 @@ test("the cockpit shows what each store saved: the claim, each home, the approva
   });
 });
 
+// What the cockpit shows beside a home's name. The agent's projection writes it (harness.home_fit); the map's SQL
+// passes it on; the map's own code reads it. Nothing in between may change a value.
+const FIT_KEYS = ["rank", "score", "bedrooms", "bathrooms", "distance_mi", "rate_per_day", "owner_monthly", "pets", "availability"];
+const HOME_KEYS = ["draft", "has_phone", "home_key", "listing_url", "lookup_done", "site_message_sent", "source", "status", "title"];
+
+test("a home's fit comes out of the cockpit exactly as the agent wrote it, and only when it is an object", { skip }, async (t) => {
+  await eachStore(t, walked, async (store) => {
+    const db = await database(store);
+    const wrote = store.row.state.homes;
+    const homes = byKey((await cockpit(db)).homes);
+    for (const [key, h] of Object.entries(homes)) {
+      assert.deepEqual(h.fit, wrote[key].fit, key + ": value for value, as the agent's projection wrote it");
+      assert.deepEqual(Object.keys(h).sort(), [...HOME_KEYS, "fit"].sort(), key + ": nothing else is new in the answer");
+      assert.deepEqual(Object.keys(h.fit).filter((k) => !FIT_KEYS.includes(k)), [], key + ": only the nine things the cockpit shows");
+    }
+    // The agent's own order among the homes shown: the higher score first, a tie in the order listed, and the home
+    // with something against it last, whatever its score. The home nobody picked and the declined one have no place.
+    assert.deepEqual(Object.fromEntries(Object.entries(homes).map(([k, h]) => [k, [h.fit.rank, h.fit.score]])),
+      { "ff-1": [1, 91.5], "ours-1": [2, 88], "ff-2": [3, 84], "zl-1": [4, 84], "other-1": [5, 95] });
+    assert.ok(!("rank" in wrote["ours-2"].fit) && !("rank" in wrote["no-1"].fit));
+    // Size, distance, rent, pets and availability, from what the agent holds. What it does not hold is not there.
+    const f = homes["ff-1"].fit;
+    assert.deepEqual([f.bedrooms, f.bathrooms, f.distance_mi, f.owner_monthly, f.pets, f.availability], [2, 1.5, 4.1, 2150, "ok", "Available now"]);
+    assert.ok(typeof f.rate_per_day === "number" && f.rate_per_day > 0 && f.rate_per_day > homes["ff-2"].fit.rate_per_day, "a dearer home is quoted a higher rate");
+    assert.deepEqual([homes["ours-1"].fit.bedrooms, homes["ours-1"].fit.availability], [3, "Yes, the landlord confirmed it"]);
+    assert.equal(homes["ff-2"].fit.availability, "From 1 Dec 2026 to 31 Mar 2027");
+    assert.equal(homes["other-1"].fit.pets, "no");
+    assert.ok(!("pets" in homes["zl-1"].fit) && !("availability" in homes["zl-1"].fit), "not known: not said");
+
+    // A row whose fit is not an object (an older row has none at all): the home still shows, with no fit.
+    const without = async (change, params, why) => {
+      await db.exec("begin");
+      try {
+        await db.query(`update public.agent_state set state = ${change} where claim_id = $1`, [CLAIM, ...params]);
+        const h = byKey((await cockpit(db)).homes)["ff-1"];
+        assert.deepEqual(Object.keys(h).sort(), HOME_KEYS, why);
+        assert.deepEqual([h.title, h.status, h.draft], ["Example cottage near the school", "site_message", walked.draft], why);
+      } finally {
+        await db.exec("rollback");
+      }
+    };
+    await without(`state #- '{homes,ff-1,fit}'`, [], "no fit at all");
+    for (const bad of ['"3 bd"', "[1, 2]", "null", "7", "true"]) await without(`jsonb_set(state, '{homes,ff-1,fit}', $2::jsonb)`, [bad], "fit is " + bad);
+    assert.deepEqual(byKey((await cockpit(db)).homes)["ff-1"].fit, wrote["ff-1"].fit, "the row itself was not changed");
+  });
+});
+
 test("the claim's panel (map_agent_state) reads the same row: every field it had before is still there", { skip }, async (t) => {
   await eachStore(t, walked, async (store) => {
     const db = await database(store);
@@ -213,7 +260,7 @@ test("the claim's panel (map_agent_state) reads the same row: every field it had
     assert.ok(Array.isArray(s.held) && s.held.length === 4 && s.held.every((id) => id.startsWith(CLAIM + ":")), "work that is held, by the claim's one id");
     assert.equal(new Set(s.held).size, s.held.length);
     for (const [key, h] of Object.entries(s.homes)) {
-      assert.deepEqual(Object.keys(h).sort(), ["draft", "facts", "home", "label", "status", "waiting_on"], key);
+      assert.deepEqual(Object.keys(h).sort(), ["draft", "facts", "fit", "home", "label", "status", "waiting_on"], key);
       assert.deepEqual(Object.keys(h.home).sort(), ["address", "listing_url", "source", "title"], key);
       assert.deepEqual(Object.keys(h.facts).filter((k) => k !== "landlord_phone").sort(), ["draft_message", "lookup_done", "site_message_sent"], key);
       assert.equal(h.draft, h.facts.draft_message, key + ": one draft, in both places the map looks");
@@ -243,9 +290,9 @@ test("no landlord details reach the map: no number, no name, no email, in the ro
 });
 
 test("the map's own code takes the answers: nothing dropped, Send all gets the one home that needs it", { skip }, async (t) => {
-  let toCockpitResponse, sendAllBatch, approvalState, toAgentState;
+  let toCockpitResponse, sendAllBatch, approvalState, fitLine, toAgentState;
   try {
-    ({ toCockpitResponse, sendAllBatch, approvalState } = await import(new URL("../../../lib/cockpit.ts", import.meta.url).href));
+    ({ toCockpitResponse, sendAllBatch, approvalState, fitLine } = await import(new URL("../../../lib/cockpit.ts", import.meta.url).href));
     ({ toAgentState } = await import(new URL("../../../lib/agent-graph.ts", import.meta.url).href));
   } catch (e) {
     return t.skip("this Node cannot load the map's TypeScript files as they are: " + String(e.message).split("\n")[0]);
@@ -261,6 +308,19 @@ test("the map's own code takes the answers: nothing dropped, Send all gets the o
     assert.equal(approvalState(res.approvals).allApproved, false);
     assert.deepEqual(Object.fromEntries(res.homes.map((h) => [h.homeKey, h.source])),
       { "ours-1": "internal", "ff-1": "furnished_finder", "ff-2": "furnished_finder", "zl-1": "zillow", "other-1": "other" });
+    // Each home's fit, read by the map's own code: the values the agent's projection wrote, unchanged, under the
+    // map's names. And the homes come in the agent's order.
+    const asMap = (f) => Object.fromEntries(Object.entries({ rank: f.rank, score: f.score, bedrooms: f.bedrooms, bathrooms: f.bathrooms, distanceMi: f.distance_mi,
+      ratePerDay: f.rate_per_day, ownerMonthly: f.owner_monthly, pets: f.pets, availability: f.availability }).filter(([, v]) => v !== undefined));
+    assert.deepEqual(res.homes.map((h) => h.homeKey), ["ff-1", "ours-1", "ff-2", "zl-1", "other-1"], "ranked 1 to 5");
+    for (const h of res.homes) {
+      const wrote = store.row.state.homes[h.homeKey].fit;
+      assert.ok(Object.keys(wrote).length >= 6, h.homeKey + ": the agent wrote a fit");
+      assert.deepEqual(h.fit, asMap(wrote), h.homeKey);
+      assert.equal(Object.keys(h.fit).length, Object.keys(wrote).length, h.homeKey + ": nothing dropped on the way");
+    }
+    const top = res.homes[0].fit;
+    assert.equal(fitLine(top), `2 bd · 1.5 ba · 4.1 mi · $${Math.round(top.ratePerDay)}/day`);
     const batch = sendAllBatch(raw.claim_id, res.homes);
     assert.deepEqual(batch.items, [{ homeId: "ff-1", url: FF_1, draft: walked.draft }]);
     assert.deepEqual(batch.skipped, []);

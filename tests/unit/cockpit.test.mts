@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { APPROVERS, approvalState, commsBrand, commsLines, contactSteps, sendAllBatch, sendAllTapId, statusBadge, submitRoute, toCockpitResponse, SEND_ALL_MAX, type CockpitHome } from "../../lib/cockpit.ts";
+import {
+  APPROVERS, approvalState, byRank, commsBrand, commsLines, contactSteps, fitLine, fitRows, fitScore, ratePerDayText, sendAllBatch, sendAllTapId, statusBadge,
+  submitRoute, toCockpitFit, toCockpitResponse, SEND_ALL_MAX, type CockpitFit, type CockpitHome,
+} from "../../lib/cockpit.ts";
 import { parseFeatures } from "../../lib/feature-keys.ts";
 
 const home = (o: Partial<CockpitHome> = {}): CockpitHome => ({
@@ -199,4 +202,85 @@ test("API response: approvals are read for the listed approvers only", () => {
   for (const odd of [null, "approved", ["approved"], 3]) assert.deepEqual(read(odd), {}, String(odd));
   assert.equal(approvalState(read({ lou: "approved" })).line, "Waiting for William");
   assert.equal(approvalState(read({ william: "approved", lou: "reject" })).allApproved, true);
+});
+
+// ---------------------------------------------------------------- a home's fit: what the agent holds about it
+const FIT_RAW = { rank: 2, score: 91.5, bedrooms: 3, bathrooms: 2.5, distance_mi: 4.8, rate_per_day: 168.25, owner_monthly: 3100, pets: "ok", availability: "From 4 Dec 2026" };
+const FIT: CockpitFit = { rank: 2, score: 91.5, bedrooms: 3, bathrooms: 2.5, distanceMi: 4.8, ratePerDay: 168.25, ownerMonthly: 3100, pets: "ok", availability: "From 4 Dec 2026" };
+
+test("fit: what the agent wrote is read as it is, value for value", () => {
+  assert.deepEqual(toCockpitFit(FIT_RAW), FIT);
+  assert.deepEqual(toCockpitFit({ score: 0, bedrooms: 0, bathrooms: 1, distance_mi: 0 }), { score: 0, bedrooms: 0, bathrooms: 1, distanceMi: 0 });
+  assert.deepEqual(toCockpitFit({ pets: "no" }), { pets: "no" });
+  const r = toCockpitResponse({ ok: true, found: true, homes: [{ home_key: "h1", status: "accepted", fit: FIT_RAW }, { home_key: "h2", status: "accepted" }], comms: [] });
+  assert.deepEqual(r.homes.map((h) => [h.homeKey, h.fit]), [["h1", FIT], ["h2", undefined]]);
+  assert.ok(!("fit" in r.homes[1]), "a home with nothing known has no fit at all");
+});
+
+test("fit: a bad field is left out on its own, never guessed; the rest are kept", () => {
+  const { bedrooms: _beds, ownerMonthly: _rent, ...withoutTwo } = FIT;
+  for (const odd of [null, undefined, "", "3", "three", NaN, Infinity, -Infinity, -1, true, false, [], {}, [3]]) {
+    const all = toCockpitFit({ rank: odd, score: typeof odd === "number" ? String(odd) : odd, bedrooms: odd, bathrooms: odd, distance_mi: odd, rate_per_day: odd,
+                               owner_monthly: odd, pets: typeof odd === "string" ? "  " : odd, availability: typeof odd === "string" ? "" : odd });
+    assert.equal(all, undefined, String(odd));
+    assert.deepEqual(toCockpitFit({ ...FIT_RAW, bedrooms: odd, owner_monthly: odd }), withoutTwo, String(odd));
+  }
+  // A rank is a whole number from 1 up. A rate or a rent of nothing is not a rate.
+  for (const odd of [0, -2, 1.5, 10_000, "1"]) assert.equal(toCockpitFit({ rank: odd }), undefined, String(odd));
+  assert.deepEqual(toCockpitFit({ rank: 1 }), { rank: 1 });
+  assert.equal(toCockpitFit({ rate_per_day: 0, owner_monthly: 0 }), undefined);
+  assert.equal(toCockpitFit({ bedrooms: 51, bathrooms: 99, distance_mi: 10_001, rate_per_day: 1e7, owner_monthly: 1e8 }), undefined);
+  // The score is held to 0 to 100.
+  assert.deepEqual([140, 100.4, -3, 71.5].map((score) => toCockpitFit({ score })?.score), [100, 100, 0, 71.5]);
+  // Text is one tidy line, cut short; "unknown" is not an answer.
+  assert.deepEqual(toCockpitFit({ pets: "  Cats only,\n by request ", availability: " Available\tnow " }), { pets: "Cats only, by request", availability: "Available now" });
+  assert.equal(toCockpitFit({ pets: "p".repeat(200) })?.pets?.length, 60);
+  assert.equal(toCockpitFit({ availability: "a".repeat(500) })?.availability?.length, 120);
+  for (const word of ["unknown", "Unknown", " UNKNOWN "]) assert.equal(toCockpitFit({ pets: word }), undefined, word);
+  // Not an object: no fit. A key this does not know is dropped, whatever it holds.
+  for (const odd of [null, undefined, "fit", 7, true, [FIT_RAW]]) assert.equal(toCockpitFit(odd), undefined, String(odd));
+  assert.deepEqual(toCockpitFit({ ...FIT_RAW, landlord_name: "Pat Example", landlord_phone: "+15550100000", markup_monthly: 999, notes: "made up", ratePerDay: 1, distanceMi: 1 }), FIT);
+});
+
+test("fit: homes come in the agent's order when it ranked them, else as they were given", () => {
+  const h = (homeKey: string, rank?: unknown) => ({ home_key: homeKey, status: "accepted", ...(rank === undefined ? {} : { fit: { rank } }) });
+  const order = (homes: unknown[]) => toCockpitResponse({ ok: true, found: true, homes, comms: [] }).homes.map((x) => x.homeKey);
+  assert.deepEqual(order([h("b"), h("a"), h("c")]), ["b", "a", "c"], "no ranks: as given");
+  assert.deepEqual(order([h("a", 3), h("b", 1), h("c", 2)]), ["b", "c", "a"]);
+  // A home with no rank (or a rank that is not one) comes after the ranked ones, in the order given.
+  assert.deepEqual(order([h("x"), h("a", 2), h("y", "1"), h("b", 1), h("z", 0)]), ["b", "a", "x", "y", "z"]);
+  assert.deepEqual(order([h("a", 1), h("b", 1), h("c", 1)]), ["a", "b", "c"], "the same rank twice keeps the order given");
+  const given = [{ id: 1, fit: { rank: 2 } }, { id: 2 }, { id: 3, fit: { rank: 1 } }];
+  assert.deepEqual(byRank(given).map((x) => x.id), [3, 1, 2]);
+  assert.deepEqual(given.map((x) => x.id), [1, 2, 3], "the list handed in is not changed");
+  assert.deepEqual(byRank([]), []);
+});
+
+test("fit: the line under a home's name is built only from what is known", () => {
+  assert.equal(fitLine(FIT), "3 bd · 2.5 ba · 4.8 mi · $168/day");
+  assert.equal(fitLine({ bedrooms: 3, bathrooms: 2, distanceMi: 4.8, ratePerDay: 168 }), "3 bd · 2 ba · 4.8 mi · $168/day");
+  assert.equal(fitLine({ bedrooms: 3, distanceMi: 11.34 }), "3 bd · 11.3 mi");
+  assert.equal(fitLine({ ratePerDay: 1234.5 }), "$1,235/day");
+  assert.equal(fitLine({ bedrooms: 0, bathrooms: 1, distanceMi: 0 }), "Studio · 1 ba · 0 mi");
+  // Rank, score, pets, availability and the owner's rent are not on this line.
+  for (const none of [undefined, {}, { rank: 1, score: 90, pets: "ok", availability: "Available now", ownerMonthly: 3000 }]) assert.equal(fitLine(none), null);
+  assert.deepEqual([fitScore(FIT), fitScore({ score: 0 }), fitScore({ score: 99.5 }), fitScore({}), fitScore(undefined)], [92, 0, 100, null, null]);
+  assert.deepEqual([ratePerDayText(168), ratePerDayText(168.25), ratePerDayText(1234.5)], ["$168 a day", "$168.25 a day", "$1,234.50 a day"]);
+});
+
+test("fit: the detail list has a row for each thing known, and no row for the rest", () => {
+  assert.deepEqual(fitRows(FIT), [
+    { label: "Size", value: "3 bd · 2.5 ba" },
+    { label: "Distance", value: "4.8 mi" },
+    { label: "Pets", value: "OK" },
+    { label: "Available", value: "From 4 Dec 2026" },
+    { label: "Owner rent", value: "$3,100 a month" },
+    { label: "Rate to the family", value: "$168.25 a day" },
+    { label: "Match", value: "92 out of 100 · Strong" },
+  ]);
+  assert.deepEqual(fitRows({ bathrooms: 2, pets: "no", score: 60 }), [{ label: "Size", value: "2 ba" }, { label: "Pets", value: "No pets" }, { label: "Match", value: "60 out of 100 · Fair" }]);
+  assert.deepEqual(fitRows({ pets: "Small dogs only", score: 12 }), [{ label: "Pets", value: "Small dogs only" }, { label: "Match", value: "12 out of 100 · Weak" }]);
+  assert.deepEqual(fitRows({ rank: 4 }), [], "a rank alone is nothing to list");
+  assert.deepEqual(fitRows(undefined), []);
+  assert.deepEqual(fitRows({}), []);
 });

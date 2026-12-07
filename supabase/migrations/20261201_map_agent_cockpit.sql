@@ -68,7 +68,10 @@ begin
                                       h.value->'home'->>'landlord_phone', h.value->'home'->>'listing_phone') is not null),
                'lookup_done', coalesce((h.value->'facts'->>'lookup_done')::boolean, false),
                'draft', h.value->'facts'->>'draft_message',
-               'site_message_sent', coalesce((h.value->'facts'->>'site_message_sent')::boolean, false)))
+               'site_message_sent', coalesce((h.value->'facts'->>'site_message_sent')::boolean, false))
+               -- What the cockpit shows beside the home's name (rank, score, size, distance, rates, pets,
+               -- availability), exactly as the agent wrote it. Passed on only when it is an object; else left out.
+               || case when jsonb_typeof(h.value->'fit') = 'object' then jsonb_build_object('fit', h.value->'fit') else '{}'::jsonb end)
         from jsonb_each(coalesce(v_state->'homes', '{}'::jsonb)) h
        where h.value->>'status' not in ('suggested', 'declined')), '[]'::jsonb),
     'comms', coalesce(v_comms, '[]'::jsonb));
