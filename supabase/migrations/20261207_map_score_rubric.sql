@@ -4,7 +4,8 @@
 -- Changes the two matchers, nearsite_match_claim (Nearsite claims) and typed_match_claim (Claim Process Board claims):
 --   * Six part scores weighted into 100: distance 35, size 25, speed to send 15, availability 10, needs 10, margin 5
 --     (before: margin 40, bedrooms 25, distance 25, bathrooms 10, same zip 5, which added up to 105 and was capped).
---   * A thin margin no longer ranks a home last. It is flagged ("Thin margin") and the home keeps its place by score.
+--   * A thin margin no longer ranks a home last. It is flagged ("Thin margin") and the home keeps its place by score, except
+--     that the first ten places on a claim go to the ten best homes that clear the margin floor (owner's call, 7 Dec 2026).
 --   * Homes that rank last now: smaller than requested, pets refused on a pet claim, not free for the move-in date.
 --   * Same zip no longer adds points (it still shows in the why text).
 --   * Ties: closer, then exact bedrooms, then sooner to send, then more margin.
@@ -119,6 +120,7 @@ begin
   ), scored as (
     select cand.*,
       case when v_cap is null or cand.monthly_rate is null then null else round(v_cap - cand.monthly_rate, 0) end as margin,
+      s.beds as want_beds,
       public.rubric_distance(cand.distance_mi) as p_dist,
       public.rubric_size(s.beds, s.baths, cand.bedrooms, cand.bathrooms) as p_size,
       -- Our own home: checked and priced goes out in minutes (100); otherwise it needs a quick check first (70).
@@ -145,15 +147,31 @@ begin
     select d.* from (select f2.*, row_number() over (partition by coalesce(public.nearsite_home_key(f2.name), f2.property_id)
                                                     order by f2.is_blocked, f2.score desc, f2.distance_mi) as rn from final f2) d
      where d.rn = 1
-  ), ranked as (
-    -- Blocked homes last; then score, then closer, then exact bedrooms, then sooner to send, then more margin.
-    select f.*, row_number() over (order by f.is_blocked, f.score desc, f.distance_mi,
-        case when s.beds is not null and f.bedrooms = s.beds then 0 else 1 end, f.p_speed desc, coalesce(f.margin, 0) desc,
-        case f.availability when 'Available Now' then 0 when 'Available Soon' then 1 when 'Available (Unverified)' then 2 else 3 end,
-        case f.trust when 'green' then 0 else 1 end, f.property_id) as r
-      from dedup f
+  ), pool as (
+    select f.* from dedup f
      where not exists (select 1 from public.typed_matches t where t.claim_ref = p_ref and t.property_id = f.property_id)
+  ),
+  -- clear-first:begin
+  nt as (
+    -- The ten best homes that clear the margin floor and are not blocked take the first ten places.
+    select p.*, row_number() over (partition by (not p.is_thin and not p.is_blocked)
+        order by p.score desc, p.distance_mi,
+        case when p.want_beds is not null and p.bedrooms = p.want_beds then 0 else 1 end, p.p_speed desc, coalesce(p.margin, 0) desc,
+        case p.availability when 'Available Now' then 0 when 'Available Soon' then 1 when 'Available (Unverified)' then 2 else 3 end,
+        case p.trust when 'green' then 0 else 1 end, p.property_id) as nt_rank
+      from pool p
+  ), ranked as (
+    -- Then everything else: blocked homes last; a thin margin is flagged and keeps its score-based place after the
+    -- first ten. Ties: closer, exact bedrooms, sooner to send, more margin, availability, trust.
+    select n.*, row_number() over (order by
+        case when not n.is_thin and not n.is_blocked and n.nt_rank <= 10 then 0 else 1 end,
+        n.is_blocked, n.score desc, n.distance_mi,
+        case when n.want_beds is not null and n.bedrooms = n.want_beds then 0 else 1 end, n.p_speed desc, coalesce(n.margin, 0) desc,
+        case n.availability when 'Available Now' then 0 when 'Available Soon' then 1 when 'Available (Unverified)' then 2 else 3 end,
+        case n.trust when 'green' then 0 else 1 end, n.property_id) as r
+      from nt n
   )
+  -- clear-first:end
   insert into public.typed_matches (claim_ref, property_id, rank, score, name, distance_mi, monthly_rate, margin_usd, bedrooms, bathrooms,
                                     availability, thin, smaller, far, pets_ok, near_perfect, why)
   select p_ref, r.property_id, r.r, r.score, r.name, r.distance_mi, r.monthly_rate, r.margin, r.bedrooms, r.bathrooms, r.availability,
@@ -269,6 +287,7 @@ begin
     select cand.*,
       case when v_cap is null or cand.monthly_rate is null then null else round(v_cap - cand.monthly_rate, 0) end as margin,
       -- The rubric (docs/scoring-rubric.md): distance 35, size 25, speed 15, availability 10, needs 10, margin 5.
+      c.beds as want_beds,
       public.rubric_distance(cand.distance_mi) as p_dist,
       public.rubric_size(c.beds, c.baths, cand.bedrooms, cand.bathrooms) as p_size,
       -- Our own home: checked and priced goes out in minutes (100); otherwise it needs a quick check first (70).
@@ -304,15 +323,31 @@ begin
                                      order by x.is_blocked, x.score desc, x.distance_mi) as rn_dup2
         from dedup x) d2
      where d2.rn_dup2 = 1
+  ), pool as (
+    select d.* from dedup2 d
+  ),
+  -- clear-first:begin
+  nt as (
+    -- The ten best homes that clear the margin floor and are not blocked take the first ten places.
+    select p.*, row_number() over (partition by (not p.is_thin and not p.is_blocked)
+        order by p.score desc, p.distance_mi,
+        case when p.want_beds is not null and p.bedrooms = p.want_beds then 0 else 1 end, p.p_speed desc, coalesce(p.margin, 0) desc,
+        case p.availability when 'Available Now' then 0 when 'Available Soon' then 1 when 'Available (Unverified)' then 2 else 3 end,
+        case p.trust when 'green' then 0 else 1 end, p.property_id) as nt_rank
+      from pool p
   ), ranked as (
-    -- Blocked homes last (smaller than asked, pets refused, not free for the dates); a thin margin is flagged, not
-    -- ranked last. Then score, closer, exact bedrooms, sooner to send, more margin, availability, trust.
-    select f.*, row_number() over (order by f.is_blocked, f.score desc, f.distance_mi,
-        case when c.beds is not null and f.bedrooms = c.beds then 0 else 1 end, f.p_speed desc, coalesce(f.margin, 0) desc,
-        case f.availability when 'Available Now' then 0 when 'Available Soon' then 1 when 'Available (Unverified)' then 2 else 3 end,
-        case f.trust when 'green' then 0 else 1 end, f.property_id) as r
-    from dedup2 f
-  ), picked as (
+    -- Then everything else: blocked homes last; a thin margin is flagged and keeps its score-based place after the
+    -- first ten. Ties: closer, exact bedrooms, sooner to send, more margin, availability, trust.
+    select n.*, row_number() over (order by
+        case when not n.is_thin and not n.is_blocked and n.nt_rank <= 10 then 0 else 1 end,
+        n.is_blocked, n.score desc, n.distance_mi,
+        case when n.want_beds is not null and n.bedrooms = n.want_beds then 0 else 1 end, n.p_speed desc, coalesce(n.margin, 0) desc,
+        case n.availability when 'Available Now' then 0 when 'Available Soon' then 1 when 'Available (Unverified)' then 2 else 3 end,
+        case n.trust when 'green' then 0 else 1 end, n.property_id) as r
+      from nt n
+  )
+  -- clear-first:end
+  , picked as (
     select r.*, concat_ws(' · ',
         case when r.margin is not null then 'Margin $' || to_char(r.margin, 'FM999,999') || '/mo' else 'No budget posted' end,
         trim_scale(r.distance_mi)::text || ' mi',
