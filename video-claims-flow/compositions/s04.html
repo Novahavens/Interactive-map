@@ -1,0 +1,97 @@
+<template>
+  <style>
+@font-face { font-family: "Geist"; src: url("assets/fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "Geist Mono"; src: url("assets/fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+  #root { position: absolute; inset: 0; overflow: hidden; background: #fafafa; font-family: "Geist", sans-serif; color: #171717; }
+  .stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+  .abs { position: absolute; }
+  .h { opacity: 0; }
+  .card { position: absolute; background: #ffffff; border: 1px solid #eaeaea; border-radius: 24px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.10); box-sizing: border-box; }
+  .k { font-family: "Geist Mono", monospace; font-size: 30px; font-weight: 500; color: #666666; letter-spacing: 0.04em; }
+  .who { display: flex; align-items: center; gap: 14px; font-size: 34px; font-weight: 600; color: #171717; white-space: nowrap; }
+  .who i { display: block; width: 24px; height: 24px; border-radius: 7px; background: #171717; flex: none; }
+  .who.p { color: #8f5a00; }
+  .who.p i { border-radius: 50%; background: #f5a623; }
+  .rail-line { position: absolute; left: 264px; top: 130px; width: 1392px; height: 4px; border-radius: 2px; background: #e2e2e2; }
+  .rail-fill { position: absolute; left: 264px; top: 130px; width: 1392px; height: 4px; border-radius: 2px; background: #171717; }
+  .st { position: absolute; top: 118px; width: 28px; height: 28px; margin-left: -14px; border-radius: 50%; background: #fafafa; border: 4px solid #cfcfcf; box-sizing: border-box; }
+  .st.p { border-color: #f5a623; }
+  .st.done { background: #171717; border-color: #171717; }
+  .st.p.done { background: #f5a623; border-color: #f5a623; }
+  .sl { position: absolute; top: 160px; width: 220px; margin-left: -110px; text-align: center; font-size: 30px; font-weight: 500; color: #8a8a8a; }
+  .sl.done { color: #666666; }
+  .home { position: absolute; left: 0; top: 0; background: #ffffff; border: 1px solid #eaeaea; border-radius: 20px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.07); box-sizing: border-box; }
+  .home .n { position: absolute; left: 30px; top: 0; bottom: 0; display: flex; align-items: center; font-family: "Geist Mono", monospace; font-size: 52px; font-weight: 600; color: #171717; }
+  .home .t { position: absolute; left: 104px; top: 26px; font-size: 38px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+  .home .f { position: absolute; left: 104px; top: 80px; font-size: 30px; font-weight: 500; color: #666666; white-space: nowrap; }
+  .home .s { position: absolute; right: 30px; top: 0; bottom: 0; display: flex; align-items: center; font-family: "Geist Mono", monospace; font-size: 50px; font-weight: 700; color: #171717; }
+  .tick { display: block; width: 44px; height: 44px; border-radius: 50%; background: #171717; flex: none; position: relative; }
+  .tick::after { content: ""; position: absolute; left: 15px; top: 9px; width: 10px; height: 20px; border: solid #ffffff; border-width: 0 5px 5px 0; rotate: 45deg; }
+
+  #s04-wk { left: 192px; top: 240px; }
+  .wl { left: 192px; width: 300px; font-size: 36px; font-weight: 600; white-space: nowrap; }
+  .wb { left: 510px; height: 30px; border-radius: 8px; background: #171717; }
+  .wn { font-family: "Geist Mono", monospace; font-size: 36px; font-weight: 600; color: #666666; }
+  #s04-list { left: 960px; top: 290px; width: 768px; height: 480px; }
+  #s04-rk { left: 960px; top: 240px; }
+  </style>
+  <div id="root" data-composition-id="s04" data-width="1920" data-height="1080">
+    <div id="s04-stage" class="clip stage" data-start="0" data-duration="7.844">
+      <div class="rail-line" id="s04-rl"></div>
+      <div class="rail-fill" id="s04-rf"></div>
+      <div class="st done" id="s04-st0" style="left: 264px"></div><div class="sl done" id="s04-sl0" style="left: 264px">Claim</div>
+      <div class="st p done" id="s04-st1" style="left: 496px"></div><div class="sl done" id="s04-sl1" style="left: 496px">Switch</div>
+      <div class="st" id="s04-st2" style="left: 728px"></div><div class="sl" id="s04-sl2" style="left: 728px">Rank</div>
+      <div class="st" id="s04-st3" style="left: 960px"></div><div class="sl" id="s04-sl3" style="left: 960px">Contact</div>
+      <div class="st" id="s04-st4" style="left: 1192px"></div><div class="sl" id="s04-sl4" style="left: 1192px">Cockpit</div>
+      <div class="st p" id="s04-st5" style="left: 1424px"></div><div class="sl" id="s04-sl5" style="left: 1424px">Approve</div>
+      <div class="st" id="s04-st6" style="left: 1656px"></div><div class="sl" id="s04-sl6" style="left: 1656px">Submit</div>
+      <div class="abs k" id="s04-wk">WHAT COUNTS, OUT OF 100</div>
+      <div class="abs wl h" id="s04-wl0" style="top: 300px">Distance</div><div class="abs wb" id="s04-wb0" style="top: 308px; width: 330px"></div><div class="abs wn h" id="s04-wn0" style="top: 300px; left: 858px">35</div><div class="abs wl h" id="s04-wl1" style="top: 388px">Size</div><div class="abs wb" id="s04-wb1" style="top: 396px; width: 236px"></div><div class="abs wn h" id="s04-wn1" style="top: 388px; left: 764px">25</div><div class="abs wl h" id="s04-wl2" style="top: 476px">Speed to send</div><div class="abs wb" id="s04-wb2" style="top: 484px; width: 141px"></div><div class="abs wn h" id="s04-wn2" style="top: 476px; left: 669px">15</div><div class="abs wl h" id="s04-wl3" style="top: 564px">Availability</div><div class="abs wb" id="s04-wb3" style="top: 572px; width: 94px"></div><div class="abs wn h" id="s04-wn3" style="top: 564px; left: 622px">10</div><div class="abs wl h" id="s04-wl4" style="top: 652px">Needs</div><div class="abs wb" id="s04-wb4" style="top: 660px; width: 94px"></div><div class="abs wn h" id="s04-wn4" style="top: 652px; left: 622px">10</div><div class="abs wl h" id="s04-wl5" style="top: 740px">Margin</div><div class="abs wb" id="s04-wb5" style="top: 748px; width: 47px"></div><div class="abs wn h" id="s04-wn5" style="top: 740px; left: 575px">5</div>
+      <div class="abs k" id="s04-rk">HOMES FOR THIS CLAIM</div>
+      <div class="abs" id="s04-list"><div class="home" id="s04-ha" style="width: 768px; height: 140px"><div class="n" id="s04-na">1</div><div class="t">12 Example Oak Ln</div><div class="f">2 bd · 2 ba · 2.1 mi</div><div class="s h" id="s04-sa">97.0</div></div><div class="home" id="s04-hb" style="width: 768px; height: 140px"><div class="n" id="s04-nb">2</div><div class="t">123 Example Pine Ct</div><div class="f">3 bd · 3 ba · 3.3 mi</div><div class="s h" id="s04-sb">81.4</div></div><div class="home" id="s04-hc" style="width: 768px; height: 140px"><div class="n" id="s04-nc">3</div><div class="t">8 Example Birch Rd</div><div class="f">2 bd · 2 ba · 7.9 mi</div><div class="s h" id="s04-sc">61.7</div></div></div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.set("#s04-rf", { scaleX: 0.1667, transformOrigin: "0 50%" }, 0);
+    tl.to("#s04-rf", { scaleX: 0.3333, duration: 0.5, ease: "power2.inOut" }, 1.04);
+    tl.to("#s04-st2", { backgroundColor: "#171717", borderColor: "#171717", scale: 1.25, duration: 0.3, ease: "back.out(1.6)" }, 1.39);
+    tl.to("#s04-sl2", { color: "#171717", fontWeight: 700, duration: 0.2 }, 1.39);
+    tl.fromTo("#s04-ha", { opacity: 0, x: 80, y: 164 }, { opacity: 1, x: 0, y: 164, duration: 0.6, ease: "expo.out" }, 0.14);
+    tl.set("#s04-na", { opacity: 0 }, 0);
+    tl.to("#s04-ha", { y: 0, duration: 0.7, ease: "power3.inOut" }, 1.39);
+    tl.fromTo("#s04-na", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25, ease: "power3.out" }, 1.94);
+    tl.fromTo("#s04-sa", { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, duration: 0.35, ease: "back.out(1.4)" }, 6.4);
+    tl.fromTo("#s04-hb", { opacity: 0, x: 80, y: 328 }, { opacity: 1, x: 0, y: 328, duration: 0.6, ease: "expo.out" }, 0.23);
+    tl.set("#s04-nb", { opacity: 0 }, 0);
+    tl.to("#s04-hb", { y: 164, duration: 0.7, ease: "power3.inOut" }, 1.39);
+    tl.fromTo("#s04-nb", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25, ease: "power3.out" }, 2.02);
+    tl.fromTo("#s04-sb", { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, duration: 0.35, ease: "back.out(1.4)" }, 6.56);
+    tl.fromTo("#s04-hc", { opacity: 0, x: 80, y: 0 }, { opacity: 1, x: 0, y: 0, duration: 0.6, ease: "expo.out" }, 0.05);
+    tl.set("#s04-nc", { opacity: 0 }, 0);
+    tl.to("#s04-hc", { y: 328, duration: 0.7, ease: "power3.inOut" }, 1.39);
+    tl.fromTo("#s04-nc", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25, ease: "power3.out" }, 2.1);
+    tl.fromTo("#s04-sc", { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, duration: 0.35, ease: "back.out(1.4)" }, 6.72);
+    tl.fromTo("#s04-wl0", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25, ease: "power3.out" }, 2.88);
+    tl.fromTo("#s04-wb0", { scaleX: 0, transformOrigin: "0 50%" }, { scaleX: 1, duration: 0.6, ease: "expo.out" }, 2.88);
+    tl.fromTo("#s04-wn0", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power3.out" }, 3.18);
+    tl.fromTo("#s04-wl1", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25, ease: "power3.out" }, 4.96);
+    tl.fromTo("#s04-wb1", { scaleX: 0, transformOrigin: "0 50%" }, { scaleX: 1, duration: 0.6, ease: "expo.out" }, 4.96);
+    tl.fromTo("#s04-wn1", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power3.out" }, 5.26);
+    tl.fromTo("#s04-wl2", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25, ease: "power3.out" }, 5.53);
+    tl.fromTo("#s04-wb2", { scaleX: 0, transformOrigin: "0 50%" }, { scaleX: 1, duration: 0.6, ease: "expo.out" }, 5.53);
+    tl.fromTo("#s04-wn2", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power3.out" }, 5.83);
+    tl.fromTo("#s04-wl3", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25, ease: "power3.out" }, 5.98);
+    tl.fromTo("#s04-wb3", { scaleX: 0, transformOrigin: "0 50%" }, { scaleX: 1, duration: 0.6, ease: "expo.out" }, 5.98);
+    tl.fromTo("#s04-wn3", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power3.out" }, 6.28);
+    tl.fromTo("#s04-wl4", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25, ease: "power3.out" }, 6.23);
+    tl.fromTo("#s04-wb4", { scaleX: 0, transformOrigin: "0 50%" }, { scaleX: 1, duration: 0.6, ease: "expo.out" }, 6.23);
+    tl.fromTo("#s04-wn4", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power3.out" }, 6.53);
+    tl.fromTo("#s04-wl5", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25, ease: "power3.out" }, 6.48);
+    tl.fromTo("#s04-wb5", { scaleX: 0, transformOrigin: "0 50%" }, { scaleX: 1, duration: 0.6, ease: "expo.out" }, 6.48);
+    tl.fromTo("#s04-wn5", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, ease: "power3.out" }, 6.78);
+    tl.set({}, {}, 7.844);
+    window.__timelines["s04"] = tl;
+  </script>
+</template>

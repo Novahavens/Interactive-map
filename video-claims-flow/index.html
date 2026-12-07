@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>How a claim moves through the map</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+    <style>
+      html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #fafafa; }
+      #root { position: relative; width: 100%; height: 100%; overflow: hidden; background: #fafafa; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="73.94" data-width="1920" data-height="1080">
+      <div id="s01" data-composition-id="s01" data-composition-src="compositions/s01.html" data-start="0" data-duration="7.835" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s02" data-composition-id="s02" data-composition-src="compositions/s02.html" data-start="7.835" data-duration="8.112" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s03" data-composition-id="s03" data-composition-src="compositions/s03.html" data-start="15.947" data-duration="6.341" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s04" data-composition-id="s04" data-composition-src="compositions/s04.html" data-start="22.288" data-duration="7.844" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s05" data-composition-id="s05" data-composition-src="compositions/s05.html" data-start="30.132" data-duration="11.243" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s06" data-composition-id="s06" data-composition-src="compositions/s06.html" data-start="41.375" data-duration="8.322" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s07" data-composition-id="s07" data-composition-src="compositions/s07.html" data-start="49.697" data-duration="6.367" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s08" data-composition-id="s08" data-composition-src="compositions/s08.html" data-start="56.064" data-duration="8.008" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s09" data-composition-id="s09" data-composition-src="compositions/s09.html" data-start="64.072" data-duration="9.868" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="captions" data-composition-id="captions" data-composition-src="compositions/captions.html" data-start="0" data-duration="73.94" data-track-index="2" data-track-kind="captions" data-width="1920" data-height="1080" style="z-index: 10"></div>
+      <audio id="vo01" class="clip" data-start="0.6" data-duration="6.635" data-track-index="3" data-volume="1" src="audio/vo/01_open.wav"></audio>
+      <audio id="vo02" class="clip" data-start="8.435" data-duration="6.912" data-track-index="3" data-volume="1" src="audio/vo/02_claim.wav"></audio>
+      <audio id="vo03" class="clip" data-start="16.547" data-duration="5.141" data-track-index="3" data-volume="1" src="audio/vo/03_switch.wav"></audio>
+      <audio id="vo04" class="clip" data-start="22.888" data-duration="6.144" data-track-index="3" data-volume="1" src="audio/vo/04_rank.wav"></audio>
+      <audio id="vo05" class="clip" data-start="30.732" data-duration="9.643" data-track-index="3" data-volume="1" src="audio/vo/05_contact.wav"></audio>
+      <audio id="vo06" class="clip" data-start="41.975" data-duration="6.123" data-track-index="3" data-volume="1" src="audio/vo/06_cockpit.wav"></audio>
+      <audio id="vo07" class="clip" data-start="50.297" data-duration="4.267" data-track-index="3" data-volume="1" src="audio/vo/07_approve.wav"></audio>
+      <audio id="vo08" class="clip" data-start="56.664" data-duration="6.208" data-track-index="3" data-volume="1" src="audio/vo/08_submit.wav"></audio>
+      <audio id="vo09" class="clip" data-start="64.672" data-duration="5.269" data-track-index="3" data-volume="1" src="audio/vo/09_close.wav"></audio>
+      <audio id="music" class="clip" data-start="0" data-duration="73.94" data-media-start="8.0" data-track-index="4" data-volume="0.14" data-fade-in="1.5" data-fade-out="3.0" src="audio/music/favorite.mp3"></audio>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

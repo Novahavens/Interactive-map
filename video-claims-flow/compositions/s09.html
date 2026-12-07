@@ -1,0 +1,66 @@
+<template>
+  <style>
+@font-face { font-family: "Geist"; src: url("assets/fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "Geist Mono"; src: url("assets/fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+  #root { position: absolute; inset: 0; overflow: hidden; background: #fafafa; font-family: "Geist", sans-serif; color: #171717; }
+  .stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+  .abs { position: absolute; }
+  .h { opacity: 0; }
+  .card { position: absolute; background: #ffffff; border: 1px solid #eaeaea; border-radius: 24px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.10); box-sizing: border-box; }
+  .k { font-family: "Geist Mono", monospace; font-size: 30px; font-weight: 500; color: #666666; letter-spacing: 0.04em; }
+  .who { display: flex; align-items: center; gap: 14px; font-size: 34px; font-weight: 600; color: #171717; white-space: nowrap; }
+  .who i { display: block; width: 24px; height: 24px; border-radius: 7px; background: #171717; flex: none; }
+  .who.p { color: #8f5a00; }
+  .who.p i { border-radius: 50%; background: #f5a623; }
+  .rail-line { position: absolute; left: 264px; top: 130px; width: 1392px; height: 4px; border-radius: 2px; background: #e2e2e2; }
+  .rail-fill { position: absolute; left: 264px; top: 130px; width: 1392px; height: 4px; border-radius: 2px; background: #171717; }
+  .st { position: absolute; top: 118px; width: 28px; height: 28px; margin-left: -14px; border-radius: 50%; background: #fafafa; border: 4px solid #cfcfcf; box-sizing: border-box; }
+  .st.p { border-color: #f5a623; }
+  .st.done { background: #171717; border-color: #171717; }
+  .st.p.done { background: #f5a623; border-color: #f5a623; }
+  .sl { position: absolute; top: 160px; width: 220px; margin-left: -110px; text-align: center; font-size: 30px; font-weight: 500; color: #8a8a8a; }
+  .sl.done { color: #666666; }
+  .home { position: absolute; left: 0; top: 0; background: #ffffff; border: 1px solid #eaeaea; border-radius: 20px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.07); box-sizing: border-box; }
+  .home .n { position: absolute; left: 30px; top: 0; bottom: 0; display: flex; align-items: center; font-family: "Geist Mono", monospace; font-size: 52px; font-weight: 600; color: #171717; }
+  .home .t { position: absolute; left: 104px; top: 26px; font-size: 38px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+  .home .f { position: absolute; left: 104px; top: 80px; font-size: 30px; font-weight: 500; color: #666666; white-space: nowrap; }
+  .home .s { position: absolute; right: 30px; top: 0; bottom: 0; display: flex; align-items: center; font-family: "Geist Mono", monospace; font-size: 50px; font-weight: 700; color: #171717; }
+  .tick { display: block; width: 44px; height: 44px; border-radius: 50%; background: #171717; flex: none; position: relative; }
+  .tick::after { content: ""; position: absolute; left: 15px; top: 9px; width: 10px; height: 20px; border: solid #ffffff; border-width: 0 5px 5px 0; rotate: 45deg; }
+
+  .cl { left: 192px; font-size: 92px; font-weight: 700; letter-spacing: -0.035em; white-space: nowrap; color: #c9c9c9; }
+  #s09-foot { left: 196px; top: 800px; }
+  </style>
+  <div id="root" data-composition-id="s09" data-width="1920" data-height="1080">
+    <div id="s09-stage" class="clip stage" data-start="0" data-duration="9.868">
+      <div class="rail-line" id="s09-rl"></div>
+      <div class="rail-fill" id="s09-rf"></div>
+      <div class="st done" id="s09-st0" style="left: 264px"></div><div class="sl done" id="s09-sl0" style="left: 264px">Claim</div>
+      <div class="st p done" id="s09-st1" style="left: 496px"></div><div class="sl done" id="s09-sl1" style="left: 496px">Switch</div>
+      <div class="st done" id="s09-st2" style="left: 728px"></div><div class="sl done" id="s09-sl2" style="left: 728px">Rank</div>
+      <div class="st done" id="s09-st3" style="left: 960px"></div><div class="sl done" id="s09-sl3" style="left: 960px">Contact</div>
+      <div class="st done" id="s09-st4" style="left: 1192px"></div><div class="sl done" id="s09-sl4" style="left: 1192px">Cockpit</div>
+      <div class="st p done" id="s09-st5" style="left: 1424px"></div><div class="sl done" id="s09-sl5" style="left: 1424px">Approve</div>
+      <div class="st done" id="s09-st6" style="left: 1656px"></div><div class="sl done" id="s09-sl6" style="left: 1656px">Submit</div>
+      <div class="abs cl" id="s09-l1" style="top: 330px">A person starts it.</div>
+      <div class="abs cl" id="s09-l2" style="top: 450px">A person approves it.</div>
+      <div class="abs cl" id="s09-l3" style="top: 570px">The agent searches in between.</div>
+      <div class="abs k h" id="s09-foot">BUILT AND SWITCHED OFF · READY TO SWITCH ON</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.set("#s09-rf", { scaleX: 1, transformOrigin: "0 50%" }, 0);
+    tl.to("#s09-l1", { color: "#171717", duration: 0.3, ease: "power2.out" }, 0.69);
+    tl.to("#s09-st1", { scale: 1.7, duration: 0.35, ease: "back.out(2)" }, 0.69);
+    tl.to("#s09-sl1", { color: "#8f5a00", fontWeight: 700, duration: 0.2 }, 0.69);
+    tl.to("#s09-l2", { color: "#171717", duration: 0.3, ease: "power2.out" }, 2.12);
+    tl.to("#s09-st5", { scale: 1.7, duration: 0.35, ease: "back.out(2)" }, 2.12);
+    tl.to("#s09-sl5", { color: "#8f5a00", fontWeight: 700, duration: 0.2 }, 2.12);
+    tl.to("#s09-l3", { color: "#171717", duration: 0.3, ease: "power2.out" }, 3.61);
+    tl.to("#s09-st2, #s09-st3, #s09-st4, #s09-st6", { scale: 1.35, duration: 0.3, stagger: 0.08, ease: "back.out(2)" }, 3.61);
+    tl.fromTo("#s09-foot", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.4, ease: "power3.out" }, 6.369);
+    tl.set({}, {}, 9.868);
+    window.__timelines["s09"] = tl;
+  </script>
+</template>
