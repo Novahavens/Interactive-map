@@ -119,3 +119,43 @@ test("the matchers keep every column they wrote before (nothing the Monday sync 
   assert.ok(MIGRATION.includes("sync_state = 'pending'"), "the claim is still queued for the Monday sync");
   assert.ok(!/\bis_thin,\s*f2?\.score desc/.test(MIGRATION), "a thin margin no longer sorts a home last");
 });
+
+// ---- the first ten places on a claim go to homes that clear the margin floor ----
+const FRAGMENTS = [...MIGRATION.matchAll(/-- clear-first:begin\n([\s\S]*?)\n\s*-- clear-first:end/g)].map((m) => m[1]);
+
+test("both matchers use the same first-ten rule", () => {
+  assert.equal(FRAGMENTS.length, 2);
+  assert.equal(FRAGMENTS[0], FRAGMENTS[1]);
+});
+
+async function rankedIds(homes) {
+  const db = new PGlite();
+  await db.exec(`create table homes (property_id text, score numeric, distance_mi numeric, bedrooms numeric, want_beds numeric, p_speed numeric,
+    margin numeric, availability text, trust text, is_thin boolean, is_blocked boolean)`);
+  for (const h of homes) {
+    await db.query(`insert into homes values ($1, $2, $3, 2, 2, 100, $4, 'Available Now', 'green', $5, $6)`, [h.id, h.score, h.d ?? 3, h.margin ?? 1500, !!h.thin, !!h.blocked]);
+  }
+  const rows = (await db.query(`with pool as (select * from homes), ${FRAGMENTS[0]} select property_id, r::int r from ranked order by r`)).rows;
+  return rows.map((r) => r.property_id);
+}
+
+test("thin-margin homes never take a top-ten place while ten clear homes exist", async () => {
+  const homes = [];
+  for (let i = 1; i <= 12; i++) homes.push({ id: `ok${i}`, score: 80 - i });                       // 12 clear homes, scores 79 down to 68
+  for (let i = 1; i <= 4; i++) homes.push({ id: `thin${i}`, score: 99 - i, thin: true, margin: 200 }); // thin homes that score higher than all of them
+  homes.push({ id: "smaller", score: 100, blocked: true });
+  const ids = await rankedIds(homes);
+  assert.deepEqual(ids.slice(0, 10), Array.from({ length: 10 }, (_, i) => `ok${i + 1}`), "the first ten are the ten best clear homes");
+  assert.equal(ids.at(-1), "smaller", "a blocked home is last whatever its score");
+  // After the first ten, the rest keep their score order: the thin homes (98 down to 95) come before ok11 (68) and ok12 (67).
+  assert.deepEqual(ids.slice(10), ["thin1", "thin2", "thin3", "thin4", "ok11", "ok12", "smaller"]);
+});
+
+test("with fewer than ten clear homes, thin homes fill in behind them by score, blocked last", async () => {
+  const ids = await rankedIds([
+    { id: "ok1", score: 70 }, { id: "ok2", score: 60 },
+    { id: "thinA", score: 90, thin: true }, { id: "thinB", score: 80, thin: true },
+    { id: "blk", score: 95, blocked: true },
+  ]);
+  assert.deepEqual(ids, ["ok1", "ok2", "thinA", "thinB", "blk"]);
+});
