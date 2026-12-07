@@ -1,0 +1,67 @@
+<template>
+  <style>
+@font-face { font-family: "Geist"; src: url("assets/fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "Geist Mono"; src: url("assets/fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+  #root { position: absolute; inset: 0; overflow: hidden; background: #fafafa; font-family: "Geist", sans-serif; color: #171717; }
+  .stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+  .abs { position: absolute; }
+  .h { opacity: 0; }
+  .card { position: absolute; background: #ffffff; border: 1px solid #eaeaea; border-radius: 24px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.10); box-sizing: border-box; }
+  .k { font-family: "Geist Mono", monospace; font-size: 30px; font-weight: 500; color: #666666; letter-spacing: 0.04em; }
+  .who { display: flex; align-items: center; gap: 14px; font-size: 34px; font-weight: 600; color: #171717; white-space: nowrap; }
+  .who i { display: block; width: 24px; height: 24px; border-radius: 7px; background: #171717; flex: none; }
+  .who.p { color: #8f5a00; }
+  .who.p i { border-radius: 50%; background: #f5a623; }
+  .rail-line { position: absolute; left: 264px; top: 130px; width: 1392px; height: 4px; border-radius: 2px; background: #e2e2e2; }
+  .rail-fill { position: absolute; left: 264px; top: 130px; width: 1392px; height: 4px; border-radius: 2px; background: #171717; }
+  .st { position: absolute; top: 118px; width: 28px; height: 28px; margin-left: -14px; border-radius: 50%; background: #fafafa; border: 4px solid #cfcfcf; box-sizing: border-box; }
+  .st.p { border-color: #f5a623; }
+  .st.done { background: #171717; border-color: #171717; }
+  .st.p.done { background: #f5a623; border-color: #f5a623; }
+  .sl { position: absolute; top: 160px; width: 220px; margin-left: -110px; text-align: center; font-size: 30px; font-weight: 500; color: #8a8a8a; }
+  .sl.done { color: #666666; }
+  .home { position: absolute; left: 0; top: 0; background: #ffffff; border: 1px solid #eaeaea; border-radius: 20px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.07); box-sizing: border-box; }
+  .home .n { position: absolute; left: 30px; top: 0; bottom: 0; display: flex; align-items: center; font-family: "Geist Mono", monospace; font-size: 52px; font-weight: 600; color: #171717; }
+  .home .t { position: absolute; left: 104px; top: 26px; font-size: 38px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+  .home .f { position: absolute; left: 104px; top: 80px; font-size: 30px; font-weight: 500; color: #666666; white-space: nowrap; }
+  .home .s { position: absolute; right: 30px; top: 0; bottom: 0; display: flex; align-items: center; font-family: "Geist Mono", monospace; font-size: 50px; font-weight: 700; color: #171717; }
+  .tick { display: block; width: 44px; height: 44px; border-radius: 50%; background: #171717; flex: none; position: relative; }
+  .tick::after { content: ""; position: absolute; left: 15px; top: 9px; width: 10px; height: 20px; border: solid #ffffff; border-width: 0 5px 5px 0; rotate: 45deg; }
+
+  .title { left: 192px; top: 336px; font-size: 88px; font-weight: 700; letter-spacing: -0.035em; line-height: 1.06; }
+  .kick { left: 196px; top: 268px; }
+  #s01-card { left: 1262px; top: 290px; width: 466px; height: 430px; padding: 40px 44px; }
+  #s01-card .ct { font-size: 46px; font-weight: 700; letter-spacing: -0.02em; margin: 10px 0 22px; }
+  #s01-card .cr { font-size: 36px; font-weight: 500; line-height: 62px; border-top: 1px solid #eaeaea; }
+  </style>
+  <div id="root" data-composition-id="s01" data-width="1920" data-height="1080">
+    <div id="s01-stage" class="clip stage" data-start="0" data-duration="7.835">
+      <div class="abs k kick">NOVA HAVENS · PROPERTY MAP</div>
+      <div class="abs title" id="s01-title">How a claim<br>moves through the map</div>
+      <div class="card h" id="s01-card"><div class="k">NEW CLAIM</div><div class="ct">Request #90003</div>
+        <div class="cr h" id="s01-r0">Exampleburg, TX</div><div class="cr h" id="s01-r1">2 bedrooms</div><div class="cr h" id="s01-r2">2 dogs</div><div class="cr h" id="s01-r3">Move in Dec 2</div></div>
+      <div class="rail-line h" id="s01-rl"></div>
+      <div class="rail-fill" id="s01-rf"></div>
+      <div class="st h" id="s01-st0" style="left: 264px"></div><div class="sl h" id="s01-sl0" style="left: 264px">Claim</div>
+      <div class="st p h" id="s01-st1" style="left: 496px"></div><div class="sl h" id="s01-sl1" style="left: 496px">Switch</div>
+      <div class="st h" id="s01-st2" style="left: 728px"></div><div class="sl h" id="s01-sl2" style="left: 728px">Rank</div>
+      <div class="st h" id="s01-st3" style="left: 960px"></div><div class="sl h" id="s01-sl3" style="left: 960px">Contact</div>
+      <div class="st h" id="s01-st4" style="left: 1192px"></div><div class="sl h" id="s01-sl4" style="left: 1192px">Cockpit</div>
+      <div class="st p h" id="s01-st5" style="left: 1424px"></div><div class="sl h" id="s01-sl5" style="left: 1424px">Approve</div>
+      <div class="st h" id="s01-st6" style="left: 1656px"></div><div class="sl h" id="s01-sl6" style="left: 1656px">Submit</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.set("#s01-rf", { scaleX: 0, transformOrigin: "0 50%" }, 0);
+    tl.fromTo("#s01-card", { opacity: 0, x: 90, y: 0 }, { opacity: 1, x: 0, y: 0, duration: 0.7, ease: "expo.out" }, 0.63);
+    tl.fromTo("#s01-r0", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }, 1.38);
+    tl.fromTo("#s01-r1", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }, 1.93);
+    tl.fromTo("#s01-r2", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }, 2.48);
+    tl.fromTo("#s01-r3", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }, 3.03);
+    tl.fromTo("#s01-rl", { opacity: 1, scaleX: 0, transformOrigin: "0 50%" }, { scaleX: 1, duration: 0.8, ease: "power2.inOut" }, 6.03);
+    tl.to("#s01 .st, #s01 .sl", { opacity: 1, duration: 0.25, stagger: 0.035, ease: "power2.out" }, 6.18);
+    tl.set({}, {}, 7.835);
+    window.__timelines["s01"] = tl;
+  </script>
+</template>

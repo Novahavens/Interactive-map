@@ -1,0 +1,74 @@
+<template>
+  <style>
+@font-face { font-family: "Geist"; src: url("assets/fonts/geist.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+@font-face { font-family: "Geist Mono"; src: url("assets/fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
+  #root { position: absolute; inset: 0; overflow: hidden; background: #fafafa; font-family: "Geist", sans-serif; color: #171717; }
+  .stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+  .abs { position: absolute; }
+  .h { opacity: 0; }
+  .card { position: absolute; background: #ffffff; border: 1px solid #eaeaea; border-radius: 24px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.10); box-sizing: border-box; }
+  .k { font-family: "Geist Mono", monospace; font-size: 30px; font-weight: 500; color: #666666; letter-spacing: 0.04em; }
+  .who { display: flex; align-items: center; gap: 14px; font-size: 34px; font-weight: 600; color: #171717; white-space: nowrap; }
+  .who i { display: block; width: 24px; height: 24px; border-radius: 7px; background: #171717; flex: none; }
+  .who.p { color: #8f5a00; }
+  .who.p i { border-radius: 50%; background: #f5a623; }
+  .rail-line { position: absolute; left: 264px; top: 130px; width: 1392px; height: 4px; border-radius: 2px; background: #e2e2e2; }
+  .rail-fill { position: absolute; left: 264px; top: 130px; width: 1392px; height: 4px; border-radius: 2px; background: #171717; }
+  .st { position: absolute; top: 118px; width: 28px; height: 28px; margin-left: -14px; border-radius: 50%; background: #fafafa; border: 4px solid #cfcfcf; box-sizing: border-box; }
+  .st.p { border-color: #f5a623; }
+  .st.done { background: #171717; border-color: #171717; }
+  .st.p.done { background: #f5a623; border-color: #f5a623; }
+  .sl { position: absolute; top: 160px; width: 220px; margin-left: -110px; text-align: center; font-size: 30px; font-weight: 500; color: #8a8a8a; }
+  .sl.done { color: #666666; }
+  .home { position: absolute; left: 0; top: 0; background: #ffffff; border: 1px solid #eaeaea; border-radius: 20px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.07); box-sizing: border-box; }
+  .home .n { position: absolute; left: 30px; top: 0; bottom: 0; display: flex; align-items: center; font-family: "Geist Mono", monospace; font-size: 52px; font-weight: 600; color: #171717; }
+  .home .t { position: absolute; left: 104px; top: 26px; font-size: 38px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+  .home .f { position: absolute; left: 104px; top: 80px; font-size: 30px; font-weight: 500; color: #666666; white-space: nowrap; }
+  .home .s { position: absolute; right: 30px; top: 0; bottom: 0; display: flex; align-items: center; font-family: "Geist Mono", monospace; font-size: 50px; font-weight: 700; color: #171717; }
+  .tick { display: block; width: 44px; height: 44px; border-radius: 50%; background: #171717; flex: none; position: relative; }
+  .tick::after { content: ""; position: absolute; left: 15px; top: 9px; width: 10px; height: 20px; border: solid #ffffff; border-width: 0 5px 5px 0; rotate: 45deg; }
+
+  #s02-card { left: 192px; top: 250px; width: 800px; height: 620px; padding: 48px 56px; }
+  #s02-card .ct { font-size: 68px; font-weight: 700; letter-spacing: -0.025em; margin: 12px 0 26px; }
+  .need { display: flex; align-items: baseline; height: 100px; border-top: 1px solid #eaeaea; padding-top: 22px; box-sizing: border-box; }
+  .need span { width: 250px; font-size: 32px; font-weight: 500; color: #666666; }
+  .need b { font-size: 52px; font-weight: 650; letter-spacing: -0.02em; }
+  #s02-map { left: 1072px; top: 250px; width: 656px; height: 620px; overflow: hidden; background: #f4f3ee; }
+  #s02-pin { left: 404px; top: 236px; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%; background: #171717; border: 8px solid #ffffff; box-shadow: 0 8px 20px rgba(0,0,0,.25); box-sizing: border-box; }
+  #s02-tag { left: 236px; top: 290px; width: 336px; text-align: center; }
+  #s02-tag span { display: inline-block; padding: 10px 22px 12px; border-radius: 14px; background: #ffffff; border: 1px solid #eaeaea; font-size: 32px; font-weight: 600; box-shadow: 0 8px 20px rgba(0,0,0,.10); }
+  </style>
+  <div id="root" data-composition-id="s02" data-width="1920" data-height="1080">
+    <div id="s02-stage" class="clip stage" data-start="0" data-duration="8.112">
+      <div class="rail-line" id="s02-rl"></div>
+      <div class="rail-fill" id="s02-rf"></div>
+      <div class="st" id="s02-st0" style="left: 264px"></div><div class="sl" id="s02-sl0" style="left: 264px">Claim</div>
+      <div class="st p" id="s02-st1" style="left: 496px"></div><div class="sl" id="s02-sl1" style="left: 496px">Switch</div>
+      <div class="st" id="s02-st2" style="left: 728px"></div><div class="sl" id="s02-sl2" style="left: 728px">Rank</div>
+      <div class="st" id="s02-st3" style="left: 960px"></div><div class="sl" id="s02-sl3" style="left: 960px">Contact</div>
+      <div class="st" id="s02-st4" style="left: 1192px"></div><div class="sl" id="s02-sl4" style="left: 1192px">Cockpit</div>
+      <div class="st p" id="s02-st5" style="left: 1424px"></div><div class="sl" id="s02-sl5" style="left: 1424px">Approve</div>
+      <div class="st" id="s02-st6" style="left: 1656px"></div><div class="sl" id="s02-sl6" style="left: 1656px">Submit</div>
+      <div class="card" id="s02-card"><div class="k">NEW CLAIM · NEARSITE</div><div class="ct">Request #90003</div>
+        <div class="need"><span>Town</span><b class="h" id="s02-n0">Exampleburg, TX</b></div><div class="need"><span>Bedrooms</span><b class="h" id="s02-n1">2 bedrooms</b></div><div class="need"><span>Pets</span><b class="h" id="s02-n2">2 dogs</b></div><div class="need"><span>Move in</span><b class="h" id="s02-n3">Dec 2</b></div></div>
+      <div class="card h" id="s02-map" data-layout-allow-overflow><svg class="abs" width="656" height="620" viewBox="0 0 656 620" style="left: 0; top: 0"><line x1="-20" y1="190" x2="680" y2="150" stroke="#e6e4de" stroke-width="26" stroke-linecap="round"/><line x1="-20" y1="470" x2="680" y2="520" stroke="#e6e4de" stroke-width="18" stroke-linecap="round"/><line x1="170" y1="-20" x2="230" y2="660" stroke="#e6e4de" stroke-width="18" stroke-linecap="round"/><line x1="470" y1="-20" x2="430" y2="660" stroke="#e6e4de" stroke-width="26" stroke-linecap="round"/><line x1="-20" y1="330" x2="680" y2="300" stroke="#e6e4de" stroke-width="10" stroke-linecap="round"/><line x1="330" y1="-20" x2="320" y2="660" stroke="#e6e4de" stroke-width="10" stroke-linecap="round"/><line x1="560" y1="-20" x2="600" y2="660" stroke="#e6e4de" stroke-width="10" stroke-linecap="round"/></svg>
+        <div class="abs h" id="s02-pin"></div><div class="abs h" id="s02-tag"><span>The family's home</span></div></div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.set("#s02-rf", { scaleX: 0.0, transformOrigin: "0 50%" }, 0);
+    tl.to("#s02-st0", { backgroundColor: "#171717", borderColor: "#171717", scale: 1.25, duration: 0.3, ease: "back.out(1.6)" }, 1.4);
+    tl.to("#s02-sl0", { color: "#171717", fontWeight: 700, duration: 0.2 }, 1.4);
+    tl.fromTo("#s02-card", { opacity: 0, x: 220, scale: 0.86 }, { opacity: 1, x: 0, scale: 1, duration: 0.7, ease: "expo.out" }, 0);
+    tl.fromTo("#s02-map", { opacity: 0, x: 70, y: 0 }, { opacity: 1, x: 0, y: 0, duration: 0.7, ease: "expo.out" }, 2.52);
+    tl.fromTo("#s02-pin", { opacity: 0, y: -90 }, { opacity: 1, y: 0, duration: 0.45, ease: "back.out(1.6)" }, 4.68);
+    tl.fromTo("#s02-tag", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }, 5.03);
+    tl.fromTo("#s02-n0", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }, 4.68);
+    tl.fromTo("#s02-n1", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }, 5.28);
+    tl.fromTo("#s02-n2", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }, 6.22);
+    tl.fromTo("#s02-n3", { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }, 6.78);
+    tl.set({}, {}, 8.112);
+    window.__timelines["s02"] = tl;
+  </script>
+</template>

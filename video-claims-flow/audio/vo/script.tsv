@@ -1,0 +1,9 @@
+01_open	A family needs a furnished home, fast. Here is how one claim moves through the map, from start to finish.
+02_claim	A new claim arrives. The map shows what the family needs: the town, the bedrooms, their pets and the move-in date.
+03_switch	Nothing starts by itself. A person turns on Search furnished homes for that claim.
+04_rank	The agent ranks every home. Distance counts most, then size, then how quickly we can send it.
+05_contact	Next, it contacts the landlords. Homes with a phone number get a text or a call. Listing-site messages are sent by a person, with one button.
+06_cockpit	Everything lands in the cockpit: each home, how well it fits, and every message, in one place.
+07_approve	When homes are ready, the approver gets a card in Slack, and signs off.
+08_submit	A safety gate checks that approval again. Then the agent submits: homes first, then the proposal.
+09_close	A person starts it. A person approves it. The agent does the searching in between.
