@@ -200,6 +200,13 @@ SWITCH_REASON = "a person turns Search furnished homes on or off in the map, nev
 SQL_WRITE = re.compile(r"\b(insert|update|delete|upsert|merge|alter|drop|create|truncate|grant|revoke|comment\s+on|call|do)\b", re.I)
 SUBMIT_TEXT = re.compile(r"\b(submit|send proposal|create proposal)\b", re.I)
 ADD_PROP_TEXT = re.compile(r"\b(add property|save property|create property|publish property|list property)\b", re.I)
+# The approval card goes out only as the Nova Havens Claims app (ns.py slack-post): Slack sends a button press to the
+# app that posted the message, so a card posted through anyone's own Slack connection would lose William's press.
+APPROVAL_CARD = re.compile(r"nearsite_approval:|claims ready to submit on nearsite", re.I)
+CARD_REASON = ("the approval card is posted only by ns.py slack-post, as the Nova Havens Claims app: Slack sends a "
+               "button press to the app that posted the card, so through this connection William's press would never "
+               "reach the approval handler")
+SLACK_POST_CMD = re.compile(r"slack-post\b", re.I)
 SEND_TEXT = re.compile(r"\b(send|send message|reply|contact host|message host)\b", re.I)
 SAVE_TEXT = re.compile(r"\b(save|publish|confirm|approve|accept|pay|book|delete|remove|cancel)\b", re.I)
 
@@ -972,6 +979,8 @@ def classify(tool: str, inp: dict, cwd=None) -> dict:
         rule = _command_rule(cmd, cwd)
         if rule:
             return rule
+        if SLACK_POST_CMD.search(cmd):
+            return {"kind": "gate", "switch": "slack_posts", "reason": "approval card posted by ns.py slack-post"}
         if NET_CLIENT.search(cmd):
             for rx, sw in HOSTS:
                 if rx.search(cmd) and (NET_WRITE.search(cmd) or sw in ("slack_posts", "quo_texts", "email_send")):
@@ -1021,6 +1030,8 @@ def classify(tool: str, inp: dict, cwd=None) -> dict:
 
     # 3. Slack
     if "slack" in server:
+        if re.search(r"send|schedule|post|update|reply|create|add_reaction|invite", name) and APPROVAL_CARD.search(_flat(inp)):
+            return {"kind": "block", "reason": CARD_REASON}
         if re.search(r"send|schedule|post|update|reply|create|add_reaction|invite", name):
             return {"kind": "gate", "switch": "slack_posts", "reason": "Slack post"}
         return {"kind": "allow", "reason": "Slack read"}

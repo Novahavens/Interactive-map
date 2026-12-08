@@ -11,6 +11,7 @@
     python3 scripts/ns.py nearsite-payloads --claim c.json --home h.json
     python3 scripts/ns.py email-option --claim c.json --home h.json --option 1
     python3 scripts/ns.py slack-card  --items items.json [--batch-id LABEL]
+    python3 scripts/ns.py slack-post  --card card.json
     python3 scripts/ns.py issue-ticket --action nearsite_submit --claim c.json --home h.json
                                        (--approvals approvals.json | --batch-id B --batch-items card.json)
     python3 scripts/ns.py browser-plan --claim c.json --homes homes.json [--inventory inventory.json]
@@ -19,8 +20,12 @@
                                        (--approvals approvals.json | --batch-id B --batch-items card.json)
     python3 scripts/ns.py browser-verify --spec spec.json --result result.json
 
-No command here writes to an outside service. With the switches on, issue-ticket
-and browser-spec read the approvals table; nothing else uses the network.
+One command writes to an outside service: slack-post, which posts the approval
+card as the Nova Havens Claims app (only with slack_posts live; the bot token is
+read from NEARSITE_SLACK_BOT_TOKEN and never printed). Post the card this way
+only: a card posted through anyone's own Slack connection sends William's press
+to that connection, and the approval handler never sees it. With the switches
+on, issue-ticket and browser-spec read the approvals table.
 
 slack-card: when the items hold full home records, the card is built from the
 engine's own figures and the batch id is derived from them: it ends in a hash
@@ -54,7 +59,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from nearsite_core import approvals as A  # noqa: E402
-from nearsite_core import browser_submit, checker, config, messages, payloads, pricing, scoring, slack_card, templates, tickets  # noqa: E402
+from nearsite_core import browser_submit, checker, config, messages, payloads, pricing, scoring, slack_card, slack_post, templates, tickets  # noqa: E402
 
 KEEP_CARD = ("Keep this output. A live submit needs it: pass the file as --batch-items and this batch id as --batch-id. "
              "The id covers exactly these homes with these values; change one and it needs a new card.")
@@ -240,7 +245,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd")
     for f in ("--claim", "--home", "--internal", "--external", "--ctx", "--message-file", "--items", "--approvals",
-              "--homes", "--inventory", "--spec", "--result", "--phase", "--batch-items"):
+              "--homes", "--inventory", "--spec", "--result", "--phase", "--batch-items", "--card"):
         ap.add_argument(f)
     ap.add_argument("--kind", default="in_app")
     ap.add_argument("--option", type=int, default=1)
@@ -280,6 +285,8 @@ def main() -> int:
         out = templates.fill(a.option, c, h, q, cfg)
     elif a.cmd == "slack-card":
         out = _slack_card(a, cfg)
+    elif a.cmd == "slack-post":
+        out = slack_post.post_card(_j(a.card), cfg)
     elif a.cmd == "issue-ticket":
         out = _issue_ticket(a, cfg)
     elif a.cmd == "browser-plan":
