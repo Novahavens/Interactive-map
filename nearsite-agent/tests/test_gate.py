@@ -2009,3 +2009,16 @@ def test_a_badly_named_item_stops_the_spec_rather_than_being_ignored(bad, live_c
     c["nearsite"]["vault_credential_ids"] = bad
     with pytest.raises(BS.SpecError):
         BS.look_spec(c, the_claim(claims))
+
+
+def test_a_run_that_may_sign_in_again_is_told_to_sign_in_once_not_to_stop(vault_cfg, live_cfg, claims, verified_home):
+    """With the password store named, a sign-in page is no longer a reason to stop at once: sign in once, then carry on."""
+    plain, again = build_specs(live_cfg, claims, verified_home), build_specs(vault_cfg, claims, verified_home)
+    for phase in ("look", "add_property", "proposal"):
+        p, v = plain[phase]["goal"], again[phase]["goal"]
+        assert "You are already signed in." in p and "sign in once with the saved Nearsite login" not in p
+        assert "sign in once with the saved Nearsite login from the password store" in v
+        assert "Never sign in more than once." in v and "You are already signed in." not in v
+        assert "a sign-in page that is still there after that one sign-in" in v
+        assert plain[phase]["digest"] != again[phase]["digest"]
+        assert BS.spec_problems(again[phase]) == []

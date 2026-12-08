@@ -526,8 +526,25 @@ def _proposal_page(base: str, rid: str) -> str:
     return f"{base}/proposals/create/housing/{rid}"
 
 
-def _build(phase: str, url: str, expected: dict, profile_id: str) -> dict:
-    """The parts of a spec that follow from (phase, url, expected, profile): rebuilt later to prove a spec is untouched."""
+_SIGNED_IN = "You are already signed in."
+_SIGN_IN_ONCE = ("You should already be signed in. If a Nearsite sign-in page appears, sign in once with the saved "
+                 "Nearsite login from the password store, then carry on with the task. Never sign in more than once.")
+_STOP_SIGN_IN = "a sign-in page"
+_STOP_SIGN_IN_AGAIN = ("a sign-in page that is still there after that one sign-in, or one that asks for anything other "
+                       "than the saved login (a code, a new password, a security question)")
+
+
+def _with_sign_in_again(goal: str) -> str:
+    """The same goal for a run that may sign in again from the password store: one sign-in, then the same rules."""
+    if goal.count(_SIGNED_IN) != 1 or goal.count(_STOP_SIGN_IN) != 1:
+        raise SpecError("The instruction does not have the sign-in lines this change expects.")
+    return goal.replace(_SIGNED_IN, _SIGN_IN_ONCE).replace(_STOP_SIGN_IN, _STOP_SIGN_IN_AGAIN)
+
+
+def _build(phase: str, url: str, expected: dict, profile_id: str, vault: bool = False) -> dict:
+    """The parts of a spec that follow from (phase, url, expected, profile): rebuilt later to prove a spec is untouched.
+
+    vault: the run may sign in again from the password store, so its goal says to sign in once instead of stopping."""
     if phase == "look":
         page = expected.get("proposal_page")
         if page is not None and not is_nearsite_url(page):
@@ -539,6 +556,8 @@ def _build(phase: str, url: str, expected: dict, profile_id: str) -> dict:
         goal = _goal_proposal(expected)
     else:
         raise SpecError(f"Unknown phase {phase!r}.")
+    if vault:
+        goal = _with_sign_in_again(goal)
     schema = output_schema(phase)
     return {"goal": goal, "output_schema": schema, "digest": digest(url, goal, schema, True, profile_id)}
 
@@ -548,7 +567,7 @@ def _spec(phase: str, url: str, expected: dict, cfg: dict, claim_id=None, home_i
         raise SpecError("A run spec may only open an https address on nearsite.com.")
     pid = _profile(cfg)
     vault = vault_ids(cfg)
-    built = _build(phase, url, expected, pid)
+    built = _build(phase, url, expected, pid, bool(vault))
     for secret in {pid, *_secret_values(cfg)}:
         if len(secret) >= 6 and secret in built["goal"]:
             raise SpecError("The instruction would contain a sign-in value. It never may.")
@@ -715,7 +734,7 @@ def spec_problems(spec) -> list[str]:
     try:
         if not isinstance(spec.get("expected"), dict) or not is_nearsite_url(spec.get("url")):
             return changed
-        built = _build(spec["phase"], spec["url"], spec["expected"], spec.get("profile_id"))
+        built = _build(spec["phase"], spec["url"], spec["expected"], spec.get("profile_id"), spec.get("use_vault") is True)
     except (SpecError, KeyError, TypeError, ValueError, AttributeError):
         return changed
     phase = spec["phase"]
