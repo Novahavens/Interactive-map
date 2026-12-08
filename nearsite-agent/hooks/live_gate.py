@@ -1143,7 +1143,7 @@ def _decide_run(c: dict, inp: dict, env, cfg, state_dir) -> dict:
         return {"decision": "deny", **out, "reason": f"{c['reason']}: blocked because {why}"}
 
     cfg = cfg or CFG.load()
-    problem = BS.call_problem(inp)
+    problem = BS.call_problem(inp, cfg)
 
     # A look: built again here, from this hook's own config. No file is asked, so none can be forged.
     if digest and any(s["digest"] == digest for s in BS.look_candidates(cfg, inp)):

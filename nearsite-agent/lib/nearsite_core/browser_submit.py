@@ -64,6 +64,10 @@ PRESS = {"look": None, "add_property": "Save", "proposal": "Submit"}  # the one 
 
 # The tool input of a run spec, and nothing else, decides what the remote browser does.
 SPEC_INPUT_KEYS = ("url", "goal", "output_schema", "use_profile", "profile_id")
+# Sign in again from the TinyFish password store when the saved session has expired. Only on Nearsite, and only with
+# exactly the items the gate's own config names (nearsite.vault_credential_ids); with none named, a run never carries them.
+VAULT_KEYS = ("use_vault", "credential_item_ids")
+_VAULT_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # A look names its request only by number: the gate reads the number back out of the call and builds the look again.
@@ -410,15 +414,47 @@ RUN_OPTIONS = {
 }
 
 
-def call_problem(tool_input: dict) -> str | None:
+def vault_ids(cfg: dict | None) -> list[str]:
+    """The password-store items the config names for signing in to Nearsite again, checked; [] when none."""
+    ids = CFG.vault_credential_ids(cfg or {})
+    if any(not isinstance(i, str) or not _VAULT_ID.fullmatch(i) for i in ids):
+        raise SpecError("Config nearsite.vault_credential_ids must be a list of TinyFish password-store item ids.")
+    return sorted(set(ids))
+
+
+def _vault_problem(tool_input: dict, cfg: dict | None) -> str | None:
+    """The password-store fields pass only on a Nearsite address and only exactly as the gate's own config names them."""
+    use, ids = tool_input.get("use_vault"), tool_input.get("credential_item_ids")
+    if use in (None, False) and ids in (None, []):
+        return None  # left off
+    try:
+        allowed = vault_ids(cfg) if cfg is not None else []
+    except SpecError:
+        allowed = []
+    if not allowed:
+        return "'use_vault' is not part of a run spec" if use not in (None, False) else "'credential_item_ids' is not part of a run spec"
+    if use is not True:
+        return "'credential_item_ids' is only used together with use_vault"
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) or sorted(set(ids)) != allowed or len(ids) != len(allowed):
+        return "'credential_item_ids' must be exactly the password-store items the config names for Nearsite"
+    if not is_nearsite_url(tool_input.get("url")):
+        return "the password store is only used on an https address on nearsite.com"
+    return None
+
+
+def call_problem(tool_input: dict, cfg: dict | None = None) -> str | None:
     """Why this tool input cannot be a run spec, in plain words; None when its shape is fine.
 
     Only the spec's own five fields may carry meaning. Anything else must be a known run option
-    with an allowed value, or left off: saved passwords, a webhook, agent memory or any field we
-    do not know would let a goal we built run with something we never built.
+    with an allowed value, or left off: a webhook, agent memory or any field we do not know would
+    let a goal we built run with something we never built. The password store passes only as the
+    gate's own config names it (nearsite.vault_credential_ids), and only on Nearsite.
     """
+    vault = _vault_problem(tool_input, cfg)
+    if vault:
+        return vault
     for k, v in tool_input.items():
-        if k in SPEC_INPUT_KEYS:
+        if k in SPEC_INPUT_KEYS or k in VAULT_KEYS:
             continue
         if k in RUN_OPTIONS:
             if not RUN_OPTIONS[k](v):
@@ -434,7 +470,10 @@ def call_problem(tool_input: dict) -> str | None:
 
 def tool_input(spec: dict) -> dict:
     """Exactly what to pass to the automated-browser tool for this spec (plus a fresh session id if the tool asks for one)."""
-    return {k: spec[k] for k in SPEC_INPUT_KEYS}
+    out = {k: spec[k] for k in SPEC_INPUT_KEYS}
+    if spec.get("use_vault") is True:
+        out.update(use_vault=True, credential_item_ids=list(spec["credential_item_ids"]))
+    return out
 
 
 # ================================================================ building specs
@@ -508,6 +547,7 @@ def _spec(phase: str, url: str, expected: dict, cfg: dict, claim_id=None, home_i
     if not is_nearsite_url(url):
         raise SpecError("A run spec may only open an https address on nearsite.com.")
     pid = _profile(cfg)
+    vault = vault_ids(cfg)
     built = _build(phase, url, expected, pid)
     for secret in {pid, *_secret_values(cfg)}:
         if len(secret) >= 6 and secret in built["goal"]:
@@ -519,6 +559,7 @@ def _spec(phase: str, url: str, expected: dict, cfg: dict, claim_id=None, home_i
         "output_schema": built["output_schema"],
         "use_profile": True,
         "profile_id": pid,
+        **({"use_vault": True, "credential_item_ids": vault} if vault else {}),
         "writes": WRITES[phase],
         "digest": built["digest"],
         "press": PRESS[phase],

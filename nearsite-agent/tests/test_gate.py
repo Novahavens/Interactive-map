@@ -1934,3 +1934,78 @@ def test_a_build_script_that_only_mentions_the_config_is_left_alone(cfg, tmp_pat
     (scripts / "build.py").write_text(targets)
     d = bash("python3 scripts/build.py", cfg, tmp_path, tmp_path)
     assert d["decision"] == "deny" and SELF_SAYS in d["reason"]
+
+
+# ---------------------------------------------------------------- signing in again from the password store
+VAULT = ["item_nearsite_example_1"]
+
+
+@pytest.fixture
+def vault_cfg(live_cfg):
+    """Every switch on, and the Nearsite password-store item named, as the private overlay would name it."""
+    c = copy.deepcopy(live_cfg)
+    c["nearsite"]["vault_credential_ids"] = list(VAULT)
+    return c
+
+
+def test_without_a_named_item_a_spec_never_carries_the_password_store(live_specs):
+    for phase in ("look", "add_property", "proposal"):
+        s = live_specs[phase]
+        assert "use_vault" not in s and "credential_item_ids" not in s
+        assert set(BS.tool_input(s)) == {"url", "goal", "output_schema", "use_profile", "profile_id"}
+
+
+def test_a_named_item_goes_into_every_spec_the_gate_builds(vault_cfg, claims, verified_home):
+    specs = build_specs(vault_cfg, claims, verified_home)
+    for phase in ("look", "add_property", "proposal"):
+        s = specs[phase]
+        assert s["use_vault"] is True and s["credential_item_ids"] == VAULT
+        assert BS.tool_input(s)["credential_item_ids"] == VAULT and BS.tool_input(s)["use_vault"] is True
+
+
+def test_live_a_run_may_sign_in_again_with_exactly_the_named_item(vault_cfg, claims, verified_home, tmp_path, table):
+    specs = build_specs(vault_cfg, claims, verified_home)
+    look = specs["look"]
+    assert G.decide(RUN, call(look), env=ON, cfg=vault_cfg, state_dir=tmp_path)["decision"] == "allow"
+    spec = specs["proposal"]
+    sign(spec, vault_cfg, tmp_path)
+    ticket_for(spec, tmp_path)
+    table.press(specs["batch_id"])
+    d = G.decide(RUN, call(spec), env=ON, cfg=vault_cfg, state_dir=tmp_path)
+    assert d["decision"] == "allow" and d["record_used"] == f"{spec['digest']}.json"
+
+
+@pytest.mark.parametrize("extra,why", [
+    ({"credential_item_ids": ["item_someone_else"]}, "'credential_item_ids' must be exactly the password-store items the config names for Nearsite"),
+    ({"credential_item_ids": VAULT + ["item_someone_else"]}, "'credential_item_ids' must be exactly the password-store items the config names for Nearsite"),
+    ({"credential_item_ids": []}, "'credential_item_ids' must be exactly the password-store items the config names for Nearsite"),
+    ({"use_vault": False}, "'credential_item_ids' is only used together with use_vault"),
+    ({"use_vault": "yes"}, "'credential_item_ids' is only used together with use_vault"),
+])
+def test_live_a_run_takes_no_other_password_store_item(extra, why, vault_cfg, claims, verified_home, tmp_path, table):
+    specs = build_specs(vault_cfg, claims, verified_home)
+    spec = specs["proposal"]
+    sign(spec, vault_cfg, tmp_path)
+    t = ticket_for(spec, tmp_path)
+    table.press(specs["batch_id"])
+    d = G.decide(RUN, call(spec, **extra), env=ON, cfg=vault_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and d["reason"] == f"automated-browser run on Nearsite: blocked because {why}"
+    assert unspent(t)
+    d = G.decide(RUN, call(specs["look"], **extra), env=ON, cfg=vault_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny" and d["reason"] == f"automated-browser run on Nearsite: blocked because {why}"
+
+
+def test_the_password_store_is_never_used_off_nearsite(vault_cfg, tmp_path):
+    inp = {"url": "https://example.com", "goal": "Read the title.", "use_profile": True,
+           "profile_id": "profile_example_0001", "use_vault": True, "credential_item_ids": list(VAULT)}
+    assert BS.call_problem(inp, vault_cfg) == "the password store is only used on an https address on nearsite.com"
+    d = G.decide(RUN, {**inp, "session_id": SESSION}, env=ON, cfg=vault_cfg, state_dir=tmp_path)
+    assert d["decision"] == "deny"
+
+
+@pytest.mark.parametrize("bad", ["not a list", [""], ["has space"], [123]])
+def test_a_badly_named_item_stops_the_spec_rather_than_being_ignored(bad, live_cfg, claims):
+    c = copy.deepcopy(live_cfg)
+    c["nearsite"]["vault_credential_ids"] = bad
+    with pytest.raises(BS.SpecError):
+        BS.look_spec(c, the_claim(claims))

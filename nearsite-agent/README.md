@@ -62,6 +62,7 @@ Nearsite has no API, so a hosted automated browser does the typing under one sav
 - A `look` reads the forms and saves nothing; the gate rebuilds it and allows an exact match. An `add_property` or `proposal` run needs the three locks, a rebuilt matching spec, a passing checker, the approval in the table and a one-time ticket; both record and ticket are spent, so the same run does not go twice (the files sit in the state folder; a person checks Nearsite before any retry). When live, the hook's environment needs `SUPABASE_URL` and `SUPABASE_READ_KEY` to read approvals, or every write run is denied.
 - A raw browser session aimed at Nearsite, and any instruction the gate cannot build itself, is always blocked. The agent has no step-by-step browser tools.
 - Config: `nearsite.browser_profile_id` (a placeholder here; the real saved sign-in is named in the private overlay) and `nearsite.browser_max_concurrent`.
+- Signing in again: when the saved session has expired, a run may use the TinyFish password store, but only with the items named in `nearsite.vault_credential_ids` (private overlay; ids only, never a password) and only on an https address on nearsite.com. With none named, the default, a run never carries the password store. The gate puts the items into the specs it builds and refuses any call whose items differ.
 - **Not yet run on the real portal.** The field list in `skills/nearsite-submit/references/forms.md` is unconfirmed until a person has signed in once and one `look` has been compared with it.
 
 ## Comms log and who works a claim
