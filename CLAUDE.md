@@ -17,6 +17,7 @@
 - Comms and assignment tables (agent migration 003) and the batch Send all extension are on main since PR #42; migrations still not applied live; check repo before assuming a table or message type exists
 - TinyFish runs need a saved sign-in profile; owner signs in on TinyFish setup page, passwords never in chat
 - Handoff save replaces the learnings block: carry every existing rule and decision over
+- Current status and go-live blockers live in docs/STATUS-BEFORE-GO-LIVE.md; update it whenever an item moves
 - Go-live: owner's phrase "ready to switch on" starts docs/GO-LIVE-RUNBOOK.md (S0 preflight to S8 submit), one step at a time with check and undo; nothing live (migrations, env, deploys, switches, first Nearsite look run) before it
 - Six migrations to apply at go-live: agent 001, 002, 003; supabase 20261127_agent_graph, 20261201_map_agent_cockpit, 20261202_claim_search_switch
 - Checks: bash nearsite-agent/scripts/verify_all.sh, npm run typecheck, npm run test:unit, npm run build; CI enforces every live.* false and pricing._example true in committed config
@@ -48,6 +49,7 @@
 - Decision: cockpit read uses assignment and comms tables only when they exist — Reason: their migration is agent migration 003, on main but not applied live
 - Decision: TinyFish only for Nearsite submit (homes first, then proposal with homes attached); listing-site messages stay with Send all extension from searcher's own account — Reason: no unattended sends from personal accounts
 - Decision: n8n removals are unpublish + archive, never hard delete — Reason: restorable
+- Decision: automatic outside search adds only landlord-reachable homes (Furnished Finder today), no building pages or rooms, max 10 mi when known, FF and nearest first; settings in nearsite_config auto_options — Reason: team spent too long deleting Zillow options with no contact
 - Decision: live gate trusts no approval/record/ticket file; rebuilds look from config, rebuilds write run from claim/home/batch, re-runs checker, reads agent_approvals itself; batch id hashes each home's values so approval covers exact values — Reason: judge forged signed records
 - Decision: while live.nearsite_writes is on, no click/fill/exec in local browser tools — Reason: a ticket cannot cover clicks in the owner's signed-in Chrome
 - Decision: site-message (no-number) homes are never handed to an agent; a person sends via Send all and presses I sent it — Reason: no unattended sends from listing sites
