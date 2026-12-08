@@ -91,6 +91,18 @@ def browser_profile_id(cfg: dict) -> str:
     return str(cfg.get("nearsite", {}).get("browser_profile_id") or "").strip()
 
 
+def vault_credential_ids(cfg: dict) -> list:
+    """The TinyFish password-store items a Nearsite run may use to sign in again when its saved session has expired.
+
+    Only ids, never a password: the password stays in TinyFish. Empty (the default) means a run never uses the store.
+    Set in the private overlay as nearsite.vault_credential_ids.
+    """
+    ids = cfg.get("nearsite", {}).get("vault_credential_ids") or []
+    if not isinstance(ids, list):
+        return [None]  # a wrong shape is kept visible, so the spec builder refuses it instead of ignoring it
+    return [i.strip() if isinstance(i, str) else i for i in ids]
+
+
 def browser_profile_is_placeholder(cfg: dict) -> bool:
     """True when no real profile is set, so a run would not be signed in."""
     return browser_profile_id(cfg) in ("", BROWSER_PROFILE_PLACEHOLDER)

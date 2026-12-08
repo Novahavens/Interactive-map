@@ -25,6 +25,7 @@ You have the run tool and nothing else for Nearsite: no click-by-click browser t
 
 - **A person signs in, once.** The owner signs in to Nearsite on the browser provider's own setup page and saves the profile. Passwords are never typed in chat, never put in a file and never part of an instruction. You do not open that sign-in session yourself.
 - The profile's name goes in the private settings file as `nearsite.browser_profile_id`. The repo holds only a placeholder; while it is the placeholder a run would not be signed in.
+- To let a run sign in again on its own, the shared Nearsite login is saved in the TinyFish password store, and its item id goes in the private settings file as `nearsite.vault_credential_ids` (a list). The password never goes in a file or a chat.
 - **One look.** After the first sign-in, issue and run one `look` (below). Compare what it read with `references/forms.md` and report every difference: a label that reads differently, a field we do not list, an option we do not have. Do not go on to a run that types until a person has confirmed the form map or corrected it.
 
 ## Order of work for a claim
