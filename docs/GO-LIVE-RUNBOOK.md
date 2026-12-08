@@ -39,7 +39,7 @@ Written so an agent can follow it. Each step has an id, what it needs, what to d
 | P1 | ~~Read the scoring rubric and answer its decisions~~ Done: the owner adopted the rubric on 7 Dec 2026. Two items stay open: the map's own scores (see the list below) and a look into why Nearsite requests close so rarely | Owner | S3 |
 | P2 | Sign in to Nearsite once in the automated browser's saved profile, on its setup page. **Not before S8**: until that sign-in exists, no automated run can be signed in to Nearsite, whatever else goes wrong | Owner or William | S8 |
 | P3 | Fill the private overlay: real pricing, the approver's Slack id, the outreach number, the proposal contact, the automated-browser profile id | Owner | S3 |
-| P4 | Give the Slack app's signing secret to the approval handler, and point the Slack app's button address at the handler | Owner | S7 |
+| P4 | Create the Nova Havens Claims Slack app (bot scope chat:write, interactivity on, button address = the handler), invite it to the approval channel, give its signing secret to the handler and its bot token to the agent as `NEARSITE_SLACK_BOT_TOKEN`, and name the channel id in the overlay as `approvals.slack_channel` | Owner | S7 |
 | P5 | Size the Quo plan for the number of AI calls, decide on the call-recording notice, and fix the line's time zone | Owner | S5 |
 | P6 | Install the extension in each searcher's Chrome and note its id | Each searcher | S6 |
 | P7 | Decide whether the older automatic search job in n8n is paused, so it does not work against the per-claim switch | Owner | S3 |
@@ -118,7 +118,7 @@ The live gate is a guardrail inside the agent's own session, not a sandbox. Thes
 ### S7. The Slack approval card
 
 - Needs: S3, P4.
-- Do: deploy `nearsite-agent/handlers/slack-approvals` as an edge function **with the platform's own sign-in check (JWT verification) turned off**. Slack sends no Supabase sign-in with a button press, so with the default left on every press is turned away with a 401 before the handler runs. The handler does its own check: it verifies Slack's signature on every request. Set its settings: the Slack signing secret, the approver list, the required approvers, and `APPROVALS_HANDLER_LIVE=1`. Point the Slack app's button address at it. Set `live.slack_posts` true in the overlay.
+- Do: deploy `nearsite-agent/handlers/slack-approvals` as an edge function **with the platform's own sign-in check (JWT verification) turned off**. Slack sends no Supabase sign-in with a button press, so with the default left on every press is turned away with a 401 before the handler runs. The handler does its own check: it verifies Slack's signature on every request. Set its settings: the Slack signing secret, the approver list, the required approvers, and `APPROVALS_HANDLER_LIVE=1`. Point the Slack app's button address at it. Set `live.slack_posts` true in the overlay. The card is posted by `ns.py slack-post` as that same app (bot token in `NEARSITE_SLACK_BOT_TOKEN`, channel in `approvals.slack_channel`): Slack sends a press only to the app that posted the card, so a card posted any other way can't be approved.
 - Check: a request with no Slack signature gets the handler's own "bad signature" answer (401 from the handler, not from the platform). The card for the test claim appears in the approvals channel. William's press is recorded once in `agent_approvals`. A press from anyone else is refused. The cockpit shows the approval.
 - Undo: `APPROVALS_HANDLER_LIVE` to anything but `1`; `live.slack_posts` false.
 
