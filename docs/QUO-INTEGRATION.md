@@ -1,6 +1,6 @@
 # Quo integration — technical reference
 
-How the property map talks to Quo (formerly OpenPhone): the read-only **contact history** on the owner card, the **Call / Text** buttons that open Quo on the user's own device, the **contact log** that puts every call and text in Monday by itself, and **Owner said**, Quo's AI call summary on the panel. For the user-facing description see the README (*Using the map → 2 · Find the right home → Tap a property*).
+How the property map talks to Quo (formerly OpenPhone): the read-only **contact history** on the owner card, the **Call / Text** buttons that open Quo on the user's own device, the **contact log** that puts every call and text in Monday by itself, and **Owner said**, Quo's AI call summary on the panel. For the user-facing description see the [Quo guide](guide/quo.md) and the [map tour](guide/map-tour.md).
 
 Last updated: 29 Oct 2026 · Owner: Fazal Abed (fazal@novahavens.com) · Shipped in [#15](https://github.com/Novahavens/Interactive-map/pull/15) (contact history), [#16](https://github.com/Novahavens/Interactive-map/pull/16) (Call / Text) and [#18](https://github.com/Novahavens/Interactive-map/pull/18) (contact log, Owner said, backfill) and [#19](https://github.com/Novahavens/Interactive-map/pull/19) (the old placeholders removed). **The contact log has been live for every team number since 29 Oct 2026** (§13).
 
