@@ -43,3 +43,28 @@ export function propertyEvent(propertyId: string) {
 
 /** Never fan out an unbounded number of reads from one event. */
 export const MAX_PROPERTIES_PER_EVENT = 300;
+
+/** Constant-time string compare. */
+export function safeEqual(a: string, b: string): boolean {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+/**
+ * May this caller in? `read` is what the sync_config lookup of MAP_HOOK_KEY answered.
+ * "retry" (a 503) when our own key could not be read: Monday tries again later. Only a key that was
+ * read and does not match is "unauthorized" (a 401). Monday switches a webhook off after a 401, so a
+ * database hiccup must never look like one (that is how the owner webhook went dark on 2 Dec 2026).
+ */
+export function hookAccess(
+  read: { data: unknown; error: unknown },
+  given: string | null,
+): "ok" | "retry" | "unauthorized" {
+  if (read.error) return "retry";
+  const key = (read.data as { value?: unknown } | null)?.value;
+  if (typeof key !== "string" || key === "") return "retry";
+  return safeEqual(given ?? "", key) ? "ok" : "unauthorized";
+}

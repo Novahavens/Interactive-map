@@ -11,7 +11,7 @@
 // Replies at once and does the work in the background (Monday gives up on slow webhooks).
 // Secrets: MONDAY_API_TOKEN.
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { MAX_PROPERTIES_PER_EVENT, OWNERSHIP_COLUMN, parseLandlordEvent, propertyEvent } from "./event.ts";
+import { hookAccess, MAX_PROPERTIES_PER_EVENT, OWNERSHIP_COLUMN, parseLandlordEvent, propertyEvent } from "./event.ts";
 
 const MONDAY_API = "https://api.monday.com/v2";
 const SYNC_URL = `${Deno.env.get("SUPABASE_URL")}/functions/v1/monday-webhook`;
@@ -22,17 +22,14 @@ const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
   auth: { persistSession: false },
 });
 
-async function hookKey(): Promise<string | null> {
-  const { data } = await sb.from("sync_config").select("value").eq("key", "MAP_HOOK_KEY").maybeSingle();
-  return (data as { value?: string } | null)?.value ?? null;
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const x = new TextEncoder().encode(a);
-  const y = new TextEncoder().encode(b);
-  let diff = x.length ^ y.length;
-  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
-  return diff === 0;
+/** The stored key, as the database answered. A failed read is kept apart from "no such key" (see hookAccess). */
+async function readHookKey(): Promise<{ data: unknown; error: unknown }> {
+  try {
+    const { data, error } = await sb.from("sync_config").select("value").eq("key", "MAP_HOOK_KEY").maybeSingle();
+    return { data, error };
+  } catch (error) {
+    return { data: null, error };
+  }
 }
 
 async function ownedProperties(landlordId: string): Promise<string[]> {
@@ -80,8 +77,12 @@ async function resync(landlordId: string) {
 Deno.serve(async (req) => {
   if (req.method !== "POST") return new Response("landlord-webhook", { status: 200 });
   const url = new URL(req.url);
-  const key = await hookKey();
-  if (!key || !safeEqual(url.searchParams.get("key") ?? "", key)) return new Response("unauthorized", { status: 401 });
+  const access = hookAccess(await readHookKey(), url.searchParams.get("key"));
+  if (access === "retry") {
+    console.error("landlord-webhook: could not read MAP_HOOK_KEY, asking the caller to retry");
+    return new Response("try again", { status: 503, headers: { "Retry-After": "60" } });
+  }
+  if (access === "unauthorized") return new Response("unauthorized", { status: 401 });
 
   const body = await req.json().catch(() => null);
   if (typeof body?.challenge === "string") return Response.json({ challenge: body.challenge });

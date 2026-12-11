@@ -22,8 +22,10 @@ const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
   auth: { persistSession: false },
 });
 
+/** A read error throws (a 500, so Monday retries), never reads as "no secret" (a 401, which switches a webhook off). */
 async function config(key: string): Promise<string | null> {
-  const { data } = await sb.from("sync_config").select("value").eq("key", key).maybeSingle();
+  const { data, error } = await sb.from("sync_config").select("value").eq("key", key).maybeSingle();
+  if (error) throw new Error(`sync_config read failed: ${error.message}`);
   return (data as { value?: string } | null)?.value ?? null;
 }
 
