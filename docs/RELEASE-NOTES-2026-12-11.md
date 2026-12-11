@@ -45,7 +45,7 @@ The street field should hold only the house number and street. City, state and z
 
 ### 5. Furnished Finder details agent (switched off)
 
-A weekly job that fills blank bedrooms, bathrooms and monthly rent from Furnished Finder pages. It only fills empty cells, logs every attempt, and checks each value against a range before writing. It is switched off. The first run is a dry run: it reads pages and writes nothing, and a person checks a sample by eye (rent first).
+A weekly job, Saturdays only, that fills blank bedrooms, bathrooms and monthly rent from Furnished Finder pages. It only fills empty cells, logs every attempt, and checks each value against a range before writing. It is switched off. The first run is a dry run: it reads pages and writes nothing, and a person checks a sample by eye (rent first).
 
 ### 6. Claims agent instructions
 

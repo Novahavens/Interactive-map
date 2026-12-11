@@ -3,7 +3,7 @@
 --
 -- STATUS: NOT APPLIED (written 11 Dec 2026). Additive only: one config row, one log table, three functions.
 --
---   nearsite_config 'ff_enrich'   the switches: enabled / live / per_run / max_attempts / fields
+--   nearsite_config 'ff_enrich'   the switches: enabled / live / per_run / max_attempts / fields / run_days / run_tz
 --   public.ff_enrich_log          one row per home per attempt: what the page said, what was blank, what happened
 --   public.ff_enrich_due(int)     the next homes to read. Empty when enabled is false.
 --   public.ff_enrich_record(jsonb) checks one page result, logs it, returns the monday values to write
@@ -12,6 +12,9 @@
 --
 -- Switches: off (enabled=false) -> dry run (enabled=true, live=false: reads and logs "would write", writes nothing)
 --           -> live (enabled=true, live=true).
+-- Run days: ff_enrich_due hands out homes only on the days in run_days (0 = Sunday ... 6 = Saturday), judged
+-- in run_tz. The default is Saturday only, so a workflow that fires on any other day gets an empty list. A run
+-- that started on a run day may finish after midnight (ff_enrich_record does not check the day).
 -- The workflow never writes Availability and never touches a home that is not a Furnished Finder property page.
 -- Every function is service_role only (n8n uses the service key). The table has RLS on and no policies.
 --
@@ -32,8 +35,8 @@
 -- 1. Switches (inserted only when missing).
 insert into public.nearsite_config (key, value, note)
 select 'ff_enrich',
-       '{"enabled": false, "live": false, "per_run": 50, "max_attempts": 3, "fields": ["bedrooms","bathrooms","monthly_rate"]}'::jsonb,
-       'Weekly Furnished Finder details agent. enabled=false stops it; live=false is a dry run (logs only).'
+       '{"enabled": false, "live": false, "per_run": 50, "max_attempts": 3, "fields": ["bedrooms","bathrooms","monthly_rate"], "run_days": [6], "run_tz": "America/Chicago"}'::jsonb,
+       'Weekly Furnished Finder details agent. enabled=false stops it; live=false is a dry run (logs only). run_days: 0=Sunday..6=Saturday (Saturday only).'
 where not exists (select 1 from public.nearsite_config where key = 'ff_enrich');
 
 -- 2. Log: one row per home per attempt.
@@ -77,12 +80,20 @@ declare
   v_max_att  int := coalesce((cfg->>'max_attempts')::int, 3);
   v_retry    int := coalesce((cfg->>'retry_days')::int, 30);
   v_fields   text[] := array(select jsonb_array_elements_text(coalesce(cfg->'fields', '["bedrooms","bathrooms","monthly_rate"]'::jsonb)));
+  v_days     int[] := array(select jsonb_array_elements_text(
+                              case when jsonb_typeof(cfg->'run_days') = 'array' then cfg->'run_days' else '[6]'::jsonb end)::int);
+  v_tz       text := coalesce(nullif(cfg->>'run_tz', ''), 'America/Chicago');
   v_limit    int;
   v_run      text := gen_random_uuid()::text;
   v_homes    jsonb;
 begin
   if not v_enabled then
     return jsonb_build_object('enabled', false, 'live', false, 'run_id', null, 'homes', '[]'::jsonb);
+  end if;
+  -- Only on a run day (Saturday unless the config says otherwise). Any other day: nothing to do.
+  if not (extract(dow from now() at time zone v_tz)::int = any(v_days)) then
+    return jsonb_build_object('enabled', true, 'live', v_live, 'run_id', null, 'homes', '[]'::jsonb,
+                              'skipped', 'not a run day');
   end if;
   v_limit := least(coalesce(p_limit, v_per_run), v_per_run);
 

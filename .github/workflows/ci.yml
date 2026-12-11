@@ -144,5 +144,9 @@ jobs:
         run: node --test tests/db/map_score_rubric.test.mjs
         env:
           PGLITE_DIR: ${{ runner.temp }}/deps
+      - name: Furnished Finder details agent runs on its run days only (in-memory Postgres)
+        run: node --test tests/db/ff_enrich_days.test.mjs
+        env:
+          PGLITE_DIR: ${{ runner.temp }}/deps
       - name: Dry run on the fictional fixtures (nothing sent)
         run: python scripts/dry_run.py --out "$RUNNER_TEMP/dry-run"
