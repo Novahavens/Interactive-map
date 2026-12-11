@@ -912,7 +912,13 @@ Checked against the live database on 7 Dec 2026. The map's migrations live in `s
 | `20261202_claim_search_switch.sql` | *Search furnished homes* switch | ❌ Not applied | Same approval gate. Rollback statements are in the file header |
 | `nearsite-agent/migrations/001_*.sql`, `002_harness_state.sql`, `003_comms_and_assignments.sql` | Approvals, outreach channels, agent state, the comms log and who works each claim | ❌ Not applied | Runbook S1 |
 
-Every migration here is additive except `20261207_map_score_rubric.sql`, which replaces the two matcher functions and keeps copies of the old ones. The six not yet applied are step S1 of the [runbook](docs/GO-LIVE-RUNBOOK.md).
+| `20261207b`, `20261208a`, `20261208b` (7–8 Dec, recorded 11 Dec) | Feedback replay, auto-options picks, room-only listings | ✅ Applied | Auto-options switch stays off. Recorded as files on 11 Dec, checked against the database byte for byte |
+| `20261210a` to `20261210d`, `20261211a`, `20261211b` (recorded 11 Dec) | Louise's matching rules as test copies, and the source label | ✅ Applied (test copies) | Not used by live matching. Kept so the live rules can be checked and undone |
+| `20261211c` (recorded 11 Dec) | **Louise's matching rules for Nearsite claims** | ✅ Applied, **live** | Switch: `nearsite_config.match_rules.enabled`. Set it to `false` to go back to the old behaviour exactly |
+| `20261211_typed_match_rules.sql` | Hand-made claims use the same rules | ❌ **Not applied** | Tested in a rolled-back transaction. Applying it changes hand-made claims straight away, because the rules are already on |
+| `20261211_ff_enrich.sql` | Furnished Finder details agent (functions and log) | ❌ Not applied | Switched off. Applies with the agent's dry run |
+
+Every migration here is additive except `20261207_map_score_rubric.sql`, which replaces the two matcher functions and keeps copies of the old ones. The 8 Dec auto-options functions were replaced too; no earlier copy was saved, so their undo is partial (their file headers explain it). The six not yet applied are step S1 of the [runbook](docs/GO-LIVE-RUNBOOK.md).
 
 ---
 
@@ -1118,6 +1124,19 @@ One rule, in the database (`map_status_reason`, migration `20261022_map_status.s
 ---
 
 ## 🆕 What's new
+
+### 11 December 2026
+
+Draft PR [#54](https://github.com/Novahavens/Interactive-map/pull/54). Plain-language notes: [`docs/RELEASE-NOTES-2026-12-11.md`](docs/RELEASE-NOTES-2026-12-11.md).
+
+| | Change |
+|---|---|
+| 🧾 | **Database records.** Every live database change from 7 to 11 Dec is now in `supabase/migrations/` and matches the database exactly |
+| 🎯 | **Hand-made claims** will use the same matching rules as Nearsite claims (5, 10, 15, 20 miles, at most 10 options, excluded sites skipped, source on every option). Built and tested, **not yet applied** |
+| 🔎 | **Automatic search** uses our own database and Furnished Finder only. Zillow, Trulia and Airbnb stay available for a person to add by hand |
+| 🏠 | **Street field** holds only the house number and street. City, state and zip go in their own columns (rule built, renames not yet run) |
+| 🧰 | **Furnished Finder details agent** (bedrooms, bathrooms, rent). Built and switched off; a dry run comes first |
+| 📝 | **Claims agent instructions** match the agreed rules |
 
 ### December 2026
 
