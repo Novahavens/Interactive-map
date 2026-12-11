@@ -7,7 +7,8 @@ These notes are for the team. They say what changed, what is live, and what is w
 ## The short version
 
 - **Live now:** the new matching rules for Nearsite claims (5, 10, 15, 20 miles, at most 10 options, excluded sites skipped, every option says where it came from). These went live on 11 Dec.
-- **Built, waiting for a yes:** the same rules for hand-made claims, the street-field rule, the Furnished Finder details agent, and the renames of option columns.
+- **Live later on 11 Dec:** the same rules for hand-made claims, Furnished Finder only for automatic searches, a 20-mile cap in Search Chat, and the fix for blank landlords on the map.
+- **Built, waiting for a yes:** the street-field rule and the Furnished Finder details agent. The column renames are dropped: Monday headings stay as they are.
 - **Not built yet:** the blue "unavailable" pin on the map.
 
 ## What changed, in plain words
@@ -19,9 +20,17 @@ These notes are for the team. They say what changed, what is live, and what is w
 - **Furnished Finder** is the only outside site used by the automatic search. A person can still add a Zillow or Airbnb home by hand.
 - **Source on every option:** the link text says where the home came from, for example "DB · Furnished Finder".
 
-### 2. Hand-made claims (waiting for a yes)
+### 2. Hand-made claims (live since 11 Dec, 15:41 UTC)
 
-Claims that someone types in by hand will get the same rules. The change is built and was tested on 30 real claims in a test that undoes itself. Applying it changes hand-made claims straight away, because the rules are already on.
+Claims that someone types in by hand now get the same rules: at most 10 options, nearest first, never past 20 miles, excluded sites and bad links skipped, and each option says "Source: DB · <site>". It was tested again on 10 real claims just before going live, in a test that undoes itself. Options already on Monday are not touched.
+
+Also live since 11 Dec, 15:45 UTC:
+
+- **Automatic searches use Furnished Finder only.** Searches a person runs from Search Chat or Slack can still use Zillow.
+- **Never past 20 miles in Search Chat.** "Wider" now adds 5 miles, and any radius is rounded to 5, 10, 15 or 20. A saved search can no longer hold more than 20.
+- **The Furnished Finder map box stays inside 20 miles.** Before, its corners reached about 28 miles.
+- **Outside options say where they came from:** "Search · Furnished Finder" when the automatic search added it, "Hand · Zillow" when a person did.
+- **Blank landlords on the map fixed.** The sync asked Monday for up to 100 landlords at a time but only got 25 back, so about 355 landlords showed blank. The sync now gets all of them, and a full refresh ran straight away.
 
 ### 3. Database records
 

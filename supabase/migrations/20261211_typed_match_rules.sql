@@ -1,4 +1,4 @@
--- NOT APPLIED. Hand-made claims (Claim Process board items) follow the same matching rules as Nearsite claims (11 Dec 2026).
+-- APPLIED 11 Dec 2026 15:41 UTC (database version 20261211154115). Hand-made claims (Claim Process board items) follow the same matching rules as Nearsite claims (11 Dec 2026).
 --
 -- Purpose. public.typed_match_claim(p_ref) now reads the same rules row, nearsite_config.match_rules, that
 -- nearsite_match_claim already reads (v4). With match_rules.enabled = true:

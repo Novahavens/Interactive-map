@@ -27,13 +27,15 @@ export async function syncSecret(): Promise<string | null> {
 }
 
 /** Landlord details come straight from the landlord board. The mirror columns
- *  on the property board return "unsupported" through the API. */
+ *  on the property board return "unsupported" through the API.
+ *  `limit: 100` matters: without it monday returns only the first 25 of the ids asked for,
+ *  and the rest of the landlords came back blank on the map. */
 export async function fetchLandlords(ids: string[]): Promise<Map<string, LandlordInfo>> {
   const out = new Map<string, LandlordInfo>();
   const unique = [...new Set(ids)];
   for (let i = 0; i < unique.length; i += 100) {
     const data = await monday<{ items: MondayItem[] }>(
-      `query ($ids: [ID!]) { items (ids: $ids) { id name column_values (ids: ${JSON.stringify(LANDLORD_COLUMNS)}) { id text value } } }`,
+      `query ($ids: [ID!]) { items (ids: $ids, limit: 100) { id name column_values (ids: ${JSON.stringify(LANDLORD_COLUMNS)}) { id text value } } }`,
       { ids: unique.slice(i, i + 100) },
     );
     for (const item of data.items ?? []) out.set(item.id, toLandlord(item));
