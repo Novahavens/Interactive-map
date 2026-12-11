@@ -115,7 +115,7 @@ async function pinChecks(p, theme) {
   const sel = await chromatic(p.locator('[data-testid^="pin-selected"] .nh-pin'));
   check(T + "a selected outside pin adds only the existing focus colour", sel.every((c) => c === focus), sel.join(" "));
   const dots = await p.locator(".nh-dot").evaluateAll((els) => [...new Set(els.map((e) => getComputedStyle(e).backgroundColor))].sort());
-  check(T + "status dots are still exactly green, yellow, red", JSON.stringify(dots) === JSON.stringify(["rgb(23, 201, 100)", "rgb(238, 0, 0)", "rgb(250, 204, 21)"]), dots.join(" "));
+  check(T + "status dots are exactly green, yellow, red, and the blue unavailable", JSON.stringify(dots) === JSON.stringify(["rgb(14, 165, 233)", "rgb(23, 201, 100)", "rgb(238, 0, 0)", "rgb(250, 204, 21)"]), dots.join(" "));
   check(T + "no outside pin carries a status dot", (await p.locator(".nh-pin--outside .nh-dot").count()) === 0);
   const srcColours = await chromatic(p.locator(".nh-src"));
   check(T + "source squares paint no colour of their own: the logo is the only colour", srcColours.length === 0, srcColours.join(" "));
@@ -129,7 +129,7 @@ async function pinChecks(p, theme) {
 
   // ---- our pins are untouched ----
   const ours = p.locator('[data-testid="stage-ours"] .nh-pin');
-  check("our pins: same markup as before (dot + rate, 1 px outline)", (await ours.count()) === 5 && (await css(p.locator('[data-testid="stage-ours"] .nh-pin__chip').first(), "borderTopWidth")) === "1px" && (await css(p.locator('[data-testid="stage-ours"] .nh-pin__chip').first(), "paddingLeft")) === "9px");
+  check("our pins: same markup as before (dot + rate, 1 px outline), plus the blue sample", (await ours.count()) === 6 && (await css(p.locator('[data-testid="stage-ours"] .nh-pin__chip').first(), "borderTopWidth")) === "1px" && (await css(p.locator('[data-testid="stage-ours"] .nh-pin__chip').first(), "paddingLeft")) === "9px");
 
   // ---- layer rules on the small fake map ----
   const map = p.locator('[data-testid="mini-map"]');
@@ -169,9 +169,9 @@ async function pinChecks(p, theme) {
 
   // ---- key in the rail ----
   const rail = (id) => p.locator(`[data-testid="${id}"]`);
-  check("rail today (no outside props): three colour pills, no Outside pill", (await rail("rail-today").locator("button").count()) === 3 && (await rail("rail-today").locator('[data-key="outside"]').count()) === 0 && !(await text(rail("rail-today"))).includes("Outside"));
+  check("rail today (no outside props): four colour pills, no Outside pill", (await rail("rail-today").locator("button").count()) === 4 && (await rail("rail-today").locator('[data-key="outside"]').count()) === 0 && !(await text(rail("rail-today"))).includes("Outside"));
   const order = await rail("rail-on").locator("button").evaluateAll((bs) => bs.map((b) => b.textContent.replace(/[\d,]+$/, "").trim()));
-  check("Outside comes right after Do not use", JSON.stringify(order) === JSON.stringify(["Used before", "Neutral", "Do not use", "Outside"]), order.join("|"));
+  check("Outside comes right after Do not use", JSON.stringify(order) === JSON.stringify(["Used before", "Neutral", "Do not use", "Unavailable", "Outside"]), order.join("|"));
   const on = rail("rail-on").locator('[data-key="outside"]');
   check("rail pill is the same height as the status pills (h-7)", (await box(on)).height === (await box(rail("rail-on").locator("button").first())).height, String((await box(on)).height));
   const squares = on.locator(".nh-src");
@@ -189,7 +189,7 @@ async function pinChecks(p, theme) {
 
   // ---- key over the map ----
   const key = (id) => p.locator(`[data-testid="${id}"] [data-key="floating"]`);
-  check("floating today (no outside props): same six entries, no Outside, no reserved width", (await text(key("float-today"))) === "Loss Used before Neutral Do not use On this claim (3) 7 Nearby grouped · zoom in to split" && (await key("float-today").evaluate((e) => e.style.maxWidth)) === "", await text(key("float-today")));
+  check("floating today (no outside props): same six entries, no Outside, no reserved width", (await text(key("float-today"))) === "Loss Used before Neutral Do not use Unavailable On this claim (3) 7 Nearby grouped · zoom in to split" && (await key("float-today").evaluate((e) => e.style.maxWidth)) === "", await text(key("float-today")));
   check("floating with outside: Outside listing (12) is the last entry, in ink", (await text(key("float-outside"))).endsWith("Outside listing (12)") && (await css(key("float-outside").locator('[data-key="outside"]'), "color")) === (await token(p, "--ink")));
   check("floating loading: the spinner is still there", (await key("float-loading").locator("svg.animate-spin").count()) === 1);
   check("floating hidden: struck through and says hidden", (await text(key("float-hidden").locator('[data-key="outside"]'))).endsWith("Outside listing (12), hidden"));
@@ -207,9 +207,9 @@ async function pinChecks(p, theme) {
   const kg = await box(key("float-glyphs"));
   const chatG = await box(p.locator('[data-testid="float-glyphs"] [data-testid="chat-standin"]'));
   const sr = await key("float-glyphs").locator(".sr-only").allInnerTexts();
-  check("chat open, map under 600 px: glyphs only, every label kept for screen readers", sr.length === 7 && sr.join("|") === "Loss|Used before|Neutral|Do not use|On this claim (3)|Nearby grouped · zoom in to split|Outside listing (12)", sr.join("|"));
+  check("chat open, map under 600 px: glyphs only, every label kept for screen readers", sr.length === 8 && sr.join("|") === "Loss|Used before|Neutral|Do not use|Unavailable|On this claim (3)|Nearby grouped · zoom in to split|Outside listing (12)", sr.join("|"));
   const titles = await key("float-glyphs").locator(":scope > span[title]").evaluateAll((els) => els.map((e) => e.title));
-  check("glyphs only: each glyph has its label as a title", titles.length === 7 && titles[6] === "Outside listing (12)" && titles[0] === "Loss", titles.join("|"));
+  check("glyphs only: each glyph has its label as a title", titles.length === 8 && titles[7] === "Outside listing (12)" && titles[0] === "Loss", titles.join("|"));
   check("glyphs only: the key clears the chat window", kg.right <= chatG.left, `${kg.right} vs ${chatG.left}`);
 
   await p.locator('[data-testid="stage-outside"]').screenshot({ path: `${OUT}/pins-light.png` });
@@ -243,7 +243,7 @@ async function pinChecks(p, theme) {
   const frame = p.locator('[data-testid="float-short"]');
   const key = frame.locator('[data-key="floating"]');
   await frame.scrollIntoViewIfNeeded();
-  check("phone key: the short labels", (await text(key)) === "Loss Used before Neutral Do not use On claim (3) 7 Grouped Outside (12)", await text(key));
+  check("phone key: the short labels", (await text(key)) === "Loss Used before Neutral Do not use Unavailable On claim (3) 7 Grouped Outside (12)", await text(key));
   const f = await box(frame);
   const k = await box(key);
   const bubble = await box(frame.locator('[data-testid="bubble-standin"]'));

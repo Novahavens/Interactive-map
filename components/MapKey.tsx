@@ -3,15 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
 import { sourceLetter, sourceLogo, sourceName } from "@/lib/outside-pins";
-import { STATUS, STATUS_ORDER, type MapStatus } from "@/lib/status";
+import { PIN_LOOK, PIN_ORDER, type PinStatus } from "@/lib/status";
 import { cn } from "@/lib/utils";
 import { StatusDot } from "./StatusDot";
 
 interface RailProps {
   variant: "rail";
-  counts: Record<MapStatus, number>;
-  hidden: Record<MapStatus, boolean>;
-  onToggle: (s: MapStatus) => void;
+  counts: Record<PinStatus, number>;
+  hidden: Record<PinStatus, boolean>;
+  onToggle: (s: PinStatus) => void;
   touch?: boolean;
   /** Outside homes found for the open claim. Leave out (feature off, no claim) and the pill is not rendered. */
   outsideCount?: number;
@@ -60,12 +60,12 @@ function RailKey({ counts, hidden, onToggle, touch, outsideCount, outsideHidden 
   const outsideNone = outsideCount === 0;
   return (
     <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Dot colours">
-      {STATUS_ORDER.map((s) => {
+      {PIN_ORDER.map((s) => {
         const on = !hidden[s];
         return (
-          <button key={s} type="button" aria-pressed={on} title={`${STATUS[s].help}. Click to ${on ? "hide" : "show"}.`} onClick={() => onToggle(s)} className={pill(on)}>
+          <button key={s} type="button" aria-pressed={on} title={`${PIN_LOOK[s].help}. Click to ${on ? "hide" : "show"}.`} onClick={() => onToggle(s)} className={pill(on)}>
             <StatusDot status={s} />
-            <span>{STATUS[s].label}</span>
+            <span>{PIN_LOOK[s].label}</span>
             <span className="font-mono text-xs text-muted">{counts[s].toLocaleString("en-US")}</span>
           </button>
         );
@@ -117,10 +117,10 @@ function FloatingKey({ attachedCount, loading, outsideCount, outsideHidden = fal
         <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "var(--loss)" }} />
         {text("Loss")}
       </span>
-      {STATUS_ORDER.map((s) => (
-        <span key={s} className={entry} title={glyphs ? STATUS[s].label : undefined}>
+      {PIN_ORDER.map((s) => (
+        <span key={s} className={entry} title={glyphs ? PIN_LOOK[s].label : undefined}>
           <StatusDot status={s} />
-          {text(STATUS[s].label)}
+          {text(PIN_LOOK[s].label)}
         </span>
       ))}
       <OnClaimKey label={onClaim} hideLabel={glyphs} />
