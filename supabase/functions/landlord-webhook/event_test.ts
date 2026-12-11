@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { LANDLORD_BOARD, MAX_PROPERTIES_PER_EVENT, OWNERSHIP_COLUMN, parseLandlordEvent, propertyEvent } from "./event.ts";
+import { hookAccess, LANDLORD_BOARD, MAX_PROPERTIES_PER_EVENT, OWNERSHIP_COLUMN, parseLandlordEvent, propertyEvent } from "./event.ts";
 
 const ev = (over: Record<string, unknown>) => ({ event: { boardId: Number(LANDLORD_BOARD), pulseId: 12788222574, ...over } });
 
@@ -28,4 +28,20 @@ Deno.test("other boards and malformed events are ignored", () => {
 Deno.test("the synthetic event is a property-board event for monday-webhook", () => {
   assertEquals(propertyEvent("12511827911"), { event: { boardId: 18415735059, pulseId: 12511827911, type: "landlord_changed" } });
   assertEquals(MAX_PROPERTIES_PER_EVENT > 0, true);
+});
+
+Deno.test("the right key gets in, a wrong or missing one is unauthorized", () => {
+  const read = { data: { value: "k-123" }, error: null };
+  assertEquals(hookAccess(read, "k-123"), "ok");
+  assertEquals(hookAccess(read, "k-124"), "unauthorized");
+  assertEquals(hookAccess(read, ""), "unauthorized");
+  assertEquals(hookAccess(read, null), "unauthorized");
+});
+
+Deno.test("a key we could not read asks for a retry, never unauthorized", () => {
+  assertEquals(hookAccess({ data: null, error: { message: "timeout" } }, "k-123"), "retry");
+  assertEquals(hookAccess({ data: null, error: new Error("fetch failed") }, "anything"), "retry");
+  assertEquals(hookAccess({ data: null, error: null }, "k-123"), "retry"); // no row
+  assertEquals(hookAccess({ data: { value: "" }, error: null }, ""), "retry"); // an empty key lets nobody in
+  assertEquals(hookAccess({ data: { value: "k-123" }, error: { message: "partial" } }, "k-123"), "retry");
 });

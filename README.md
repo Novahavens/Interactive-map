@@ -1090,7 +1090,7 @@ One rule, in the database (`map_status_reason`, migration `20261022_map_status.s
 | Claims drawer is empty | No claims in the active groups, or the groups changed | Check the board; adjust `MONDAY_ACTIVE_CLAIM_GROUPS` |
 | **Add to claim** is greyed out | No claim selected, or the property is red | Ctrl/⌘ K → pick a claim. The panel says why a property is red |
 | A property is yellow but we've used the owner | Owner not linked to the property, the claim isn't in a placed group, or the email or phone differs | Link the owner; check the owner's email and phone on the claim; `select reason from properties_map_status where monday_item_id = '…'` |
-| Owner marked Preferred or DO NOT USE, but the dots haven't changed | No properties linked to the owner, or the owner-board webhook is missing | Link the properties; check *Webhooks* on the landlord board for the `landlord-webhook` URL |
+| Owner marked Preferred or DO NOT USE, but the dots haven't changed | No properties linked to the owner, or the owner-board webhook is missing | Link the properties; check *Webhooks* on the landlord board for the `landlord-webhook` URL. If it shows an error, toggle it back on: Monday switches a webhook off after an "unauthorized" answer |
 | No green dots for claims we placed | `used-before-sync` is failing | `select * from used_before_log order by id desc limit 5` |
 | "On claim" shows a claim that was closed | The claim is still in a working group, or the sync hasn't run | Move the claim to Lost or Moved Out. `select * from claim_options_log order by id desc limit 5` |
 | No contact history on the owner card | `QUO_API_KEY` not set, or the property has no owner or landlord phone | Add the key in Vercel and redeploy. Add the phone in Monday |
