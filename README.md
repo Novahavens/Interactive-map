@@ -148,7 +148,7 @@ Behind the scenes:
 
 - **Monday is the source of truth.** The map reads the boards, adds sub-items and posts updates. It never changes a property or claim on its own.
 - **Quo** handles calls and texts with owners, and keeps Monday's *Last Contact Date* up to date.
-- **Outside homes** from Furnished Finder and Zillow, and the **housing agent** that finds them, are built and switched off.
+- **Outside homes** from Furnished Finder are on the production map since 11 Dec 2026 (`MAP_FEATURES=outside`). Zillow is added by hand only. The **housing agent's** chat, add-to-claim and submit status are built and switched off.
 - **The claims agent** (Nearsite) ranks homes, drafts landlord messages and submits only after William approves. Built and switched off.
 
 ---
@@ -163,7 +163,8 @@ Checked on 7 Dec 2026 against the live `/api/health`, which answers `ok` with ev
 | Add to claim · Send summary · Edit listing · Report bad link | ✅ **Live** | — |
 | Quo: Call / Text, contact history, Last Contact Date, Owner said | ✅ **Live** | Contact history needs `QUO_API_KEY` |
 | Home scoring in the database (the [rubric](#-how-homes-are-ranked)) | ✅ **Live** since 7 Dec 2026 | — |
-| Housing agent: outside homes, Best match, chat, add outside, submit status, Mine / All, Nearsite tab, Find phone, text templates | ⏸ Built, **off** | `MAP_FEATURES` ([details](#-housing-agent-switched-off)) |
+| Outside homes on the map (Furnished Finder only) | ✅ **Live** since 11 Dec 2026 | `MAP_FEATURES` includes `outside` |
+| Housing agent: Best match, chat, add outside, submit status, Mine / All, Nearsite tab, Find phone, text templates | ⏸ Built, **off** | `MAP_FEATURES` ([details](#-housing-agent-switched-off)) |
 | Claims-agent step on the map (`agentGraph`) | ⏸ Built, **off**. Migration **not applied** | `MAP_FEATURES` + migration ([runbook](docs/GO-LIVE-RUNBOOK.md) S1, S2) |
 | Hands-off cockpit and *Search furnished homes* (`cockpit`) | ⏸ Built, **off**. Two migrations **not applied** | `MAP_FEATURES` names `cockpit` (`all` leaves it off) + migrations ([runbook](docs/GO-LIVE-RUNBOOK.md) S1, S2) |
 | Comms log and who works each claim (`agent_comms`, `agent_assignments`) | ⏸ Built, **off**. Migration **not applied** | Agent migration 003 ([runbook](docs/GO-LIVE-RUNBOOK.md) S1) |
@@ -412,7 +413,7 @@ Our own database comes first. Outside sources fill the gap, and the map names wh
 | # | Source | What it gives | How it's reached | Switch | State |
 |---|---|---|---|---|---|
 | 1 | **Our PROPERTY DATABASE** (Monday mirror) | Every property we hold, with pins and history | Supabase functions | always | ✅ Live |
-| 2 | **Furnished Finder** and **Zillow** | Outside homes, as Z and F pins and rows | The **Search Chat** workflow in n8n (`MAP_CHAT_URL`) runs the search and answers when it is done (up to about two minutes) | `outside`, `chat` | ✅ `outside` live since 11 Dec 2026, Furnished Finder only. ⏸ `chat` off (needs `MAP_CHAT_TOKEN`) |
+| 2 | **Furnished Finder** (Zillow only when a person adds one by hand) | Outside homes, as pins and rows | The **Search Chat** workflow in n8n (`MAP_CHAT_URL`) runs the search and answers when it is done (up to about two minutes) | `outside`, `chat` | ✅ `outside` live since 11 Dec 2026, Furnished Finder only. ⏸ `chat` off (needs `MAP_CHAT_TOKEN`) |
 | 3 | **Coordinates** for listings | Exact or approximate pins | `property-locate` reads Furnished Finder listing pages through **Firecrawl**. **US Census** and **Geocodio** place street addresses | always (server job) | ✅ Live |
 | 4 | **A landlord's reply** | Fills in a missing Furnished Finder address. Paste the reply into the outside panel | `POST /api/outside/[listingId]/landlord-reply` | `outside` | ⏸ Off |
 | 5 | **Owner phone lookup** | A phone number for a property that has none | Your phone-lookup webhook (`MAP_PHONE_URL`, optional `MAP_PHONE_TOKEN`). Its provider is not named in this repository | `findPhone` | ⏸ Off |
@@ -423,8 +424,9 @@ Our own database comes first. Outside sources fill the gap, and the map names wh
 ### How the outside search is ordered
 
 1. **Our homes first.** Outside homes are searched only when ours fall short.
-2. **The agreed flow (1 Dec 2026) names Furnished Finder and Zillow.**
-3. The agent's sourcing notes (`nearsite-agent/skills/home-sourcing`) also list Airbnb, VRBO and Facebook Marketplace as later fallbacks. **Confirm before switching on** whether the search should use them.
+2. **Decided 11 Dec 2026: Furnished Finder only.** The bot does not search Zillow, Trulia, Airbnb or VRBO. A person can still add one of those by hand.
+3. Never past 20 miles.
+4. The agent's sourcing notes (`nearsite-agent/skills/home-sourcing`) still list Airbnb, VRBO and Facebook Marketplace as later fallbacks. They are not switched on.
 
 An outside home is marked *unverified* until its landlord confirms. Nothing is messaged from the map until someone presses Send in the listing's own site.
 
@@ -579,7 +581,7 @@ The agent takes a claim from request to submit. The map is its cockpit. Nothing 
 | 1 | A claim comes in (Nearsite or company) | Intake |
 | 2 | **Someone turns on *Search furnished homes*** | Person, in the map |
 | 3 | Our homes are matched and ranked first | Agent |
-| 4 | Furnished Finder and Zillow, if ours can't fill up to 20 options | Agent |
+| 4 | Furnished Finder only, if ours can't fill up to 10 options. Never past 20 miles | Agent |
 | 5 | Each home gets a score out of 100 | Agent ([how](#-how-homes-are-ranked)) |
 | 6 | A text from William's Quo line, inside quiet hours, one thread per landlord. STOP is respected | Agent. Texts off until go-live |
 | 7 | A landlord who gives a number or a clear yes has agreed to a call. Only then does Sona (Quo's AI caller) confirm dates, pets, rent and the address | Agent. Calls off until go-live |
@@ -743,7 +745,7 @@ sequenceDiagram
 | Map | Google Maps JS · Advanced Markers · `@googlemaps/markerclusterer` · Places API (New) |
 | Data | Supabase Postgres + PostGIS · `@supabase/supabase-js` (server only) |
 | Work systems | monday.com GraphQL API (server only) · Quo API and webhooks · n8n (Search Chat) |
-| Outside data | Firecrawl · US Census geocoder · Geocodio · Furnished Finder and Zillow (through the agent) |
+| Outside data | Firecrawl · US Census geocoder · Geocodio · Furnished Finder (through the agent; Zillow only by hand) |
 | Agents | Python · LangGraph harness (Nearsite agent) · Chrome MV3 extension (messenger) |
 | Hosting | Vercel (team **Nova Havens**, project **nova-havens-map**, preset **Next.js**), Node 22 |
 
@@ -918,7 +920,7 @@ Checked against the live database on 7 Dec 2026. The map's migrations live in `s
 | `20261211_typed_match_rules.sql` | Hand-made claims use the same rules | ✅ Applied 11 Dec 2026, **live** | Same switch as Nearsite claims (`match_rules.enabled`). The old function is saved in `nearsite_fn_backup` |
 | `20261211e_auto_search_sources_and_20mi_cap.sql` | Automatic searches use Furnished Finder only; no saved search past 20 miles | ✅ Applied 11 Dec 2026, **live** | Searches a person runs still use `search.sources`. Undo steps are in the file header |
 | `20261211f_external_search_on_ff_only.sql` | External searches on, Furnished Finder only for everyone | ✅ Applied 11 Dec 2026, **live** | A config change: `search.enabled` on, Zillow off in `search.sources`, older claims not searched. Undo steps are in the file header |
-| `20261211_ff_enrich.sql` | Furnished Finder details agent (functions and log) | ❌ Not applied | Switched off. Applies with the agent's dry run |
+| `20261211_ff_enrich.sql` | Furnished Finder details agent: functions, log, stop sign and daily report | ❌ Not applied | Switched off. Needs the owner's yes, then a 20-home dry run ([PR #64](https://github.com/Novahavens/Interactive-map/pull/64)) |
 
 Every migration here is additive except `20261207_map_score_rubric.sql`, which replaces the two matcher functions and keeps copies of the old ones. The 8 Dec auto-options functions were replaced too; no earlier copy was saved, so their undo is partial (their file headers explain it). The six not yet applied are step S1 of the [runbook](docs/GO-LIVE-RUNBOOK.md).
 
@@ -1002,7 +1004,7 @@ Hosting is **Vercel** → team *Nova Havens* → project **[nova-havens-map](htt
 | Change an environment variable | Nothing until the next deploy. `NEXT_PUBLIC_*` values are baked in at build time, so *Redeploy* |
 | Need to undo | *Deployments → ⋯ → Instant Rollback* |
 
-**Where production stands (3 Dec 2026):** `main` at `f6ae94d` is deployed and READY. Its health check answers `ok`, and every housing-agent switch is off. The cockpit and claims-agent code is live but switched off.
+**Where production stands (11 Dec 2026):** outside homes are on the map, Furnished Finder only (`MAP_FEATURES=outside`). The matching rules for Nearsite and hand-made claims are live, with the 20-mile cap and the automatic search switch on. The housing-agent chat, the cockpit, the claims agent and the Furnished Finder details agent are still switched off.
 
 > [!WARNING]
 > Previews use the real `MONDAY_API_TOKEN`, so *Add to claim* and *Send summary* on a preview write to real claims. Test on a claim in the testing group, or set `MONDAY_DRY_RUN=1` on the **Preview** environment only.
@@ -1134,10 +1136,13 @@ Draft PR [#54](https://github.com/Novahavens/Interactive-map/pull/54). Plain-lan
 | | Change |
 |---|---|
 | 🧾 | **Database records.** Every live database change from 7 to 11 Dec is now in `supabase/migrations/` and matches the database exactly |
-| 🎯 | **Hand-made claims** will use the same matching rules as Nearsite claims (5, 10, 15, 20 miles, at most 10 options, excluded sites skipped, source on every option). Built and tested, **not yet applied** |
-| 🔎 | **Automatic search** uses our own database and Furnished Finder only. Zillow, Trulia and Airbnb stay available for a person to add by hand |
-| 🏠 | **Street field** holds only the house number and street. City, state and zip go in their own columns (rule built, renames not yet run) |
-| 🧰 | **Furnished Finder details agent** (bedrooms, bathrooms, rent). Built and switched off; a dry run comes first |
+| 🎯 | **Hand-made claims** use the same matching rules as Nearsite claims (5, 10, 15, 20 miles, at most 10 options, excluded sites skipped, source on every option). **Live** since 11 Dec ([#59](https://github.com/Novahavens/Interactive-map/pull/59)) |
+| 🔎 | **Automatic search** uses our own database and Furnished Finder only, never past 20 miles. Zillow is off for searches a person runs too. Zillow, Trulia and Airbnb can still be added by hand. **Live** since 11 Dec |
+| 🏠 | **Street field** holds only the house number and street. City, state and zip go in their own columns. Rule built, waiting for a yes. Column renames dropped: Monday headings stay as they are |
+| 🧰 | **Furnished Finder details agent** (bedrooms, bathrooms, rent). Off. Stop sign and daily report added ([#64](https://github.com/Novahavens/Interactive-map/pull/64)); the migration waits for a yes, then a 20-home dry run |
+| 🧭 | **Outside homes on the production map**, Furnished Finder only (`MAP_FEATURES=outside`) ([#63](https://github.com/Novahavens/Interactive-map/pull/63)) |
+| 🩹 | **Blank landlords on the map fixed.** The landlord lookup asked Monday for 100 at a time but got 25 back. Fixed, and a full refresh ran; no blank landlords now |
+| 📍 | **Options with no distance say so.** An outside home with no distance shows 'Distance unknown' instead of nothing. Monday text is ready, waiting for a yes to publish |
 | 📝 | **Claims agent instructions** match the agreed rules |
 
 ### December 2026
@@ -1202,7 +1207,11 @@ Everything here is merged to `main`. All of it is **switched off** until its swi
 - [ ] **Decide PR [#35](https://github.com/Novahavens/Interactive-map/pull/35) (road miles).** Its migration is already in the live database.
 - [x] **Scoring rubric adopted** by the owner on 7 Dec 2026, and applied to the database matchers.
 - [ ] **Say "ready to switch on"** to start the [go-live runbook](docs/GO-LIVE-RUNBOOK.md).
-- [ ] **Confirm the outside-search sources:** Furnished Finder and Zillow only, or the wider list in the sourcing notes.
+- [x] **Outside-search sources** decided 11 Dec 2026: Furnished Finder only. Zillow is added by hand.
+- [ ] **Yes to publish** the 'Distance unknown' text for outside options (n8n 08, draft saved, not published).
+- [ ] **Yes to apply** the Furnished Finder agent migration, then the 20-home dry run ([PR #64](https://github.com/Novahavens/Interactive-map/pull/64)).
+- [ ] **Decide** whether the Furnished Finder agent also fills amenities (fenced yard) and availability, as William suggested. Today it fills bedrooms, bathrooms and rent only.
+- [ ] **Yes to the street-field rule**, which fills blank city, state and zip cells.
 
 **Next**
 

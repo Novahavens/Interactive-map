@@ -6,10 +6,9 @@ These notes are for the team. They say what changed, what is live, and what is w
 
 ## The short version
 
-- **Live now:** the new matching rules for Nearsite claims (5, 10, 15, 20 miles, at most 10 options, excluded sites skipped, every option says where it came from). These went live on 11 Dec.
-- **Live later on 11 Dec:** the same rules for hand-made claims, Furnished Finder only for automatic searches, a 20-mile cap in Search Chat, and the fix for blank landlords on the map.
-- **Built, waiting for a yes:** the street-field rule and the Furnished Finder details agent. The column renames are dropped: Monday headings stay as they are.
-- **Not built yet:** the blue "unavailable" pin on the map.
+- **Live now:** the matching rules for Nearsite and hand-made claims (5, 10, 15, 20 miles, at most 10 options, excluded sites skipped, every option says where it came from). Automatic search uses Furnished Finder only, never past 20 miles. Outside homes are on the production map (Furnished Finder only, [#63](https://github.com/Novahavens/Interactive-map/pull/63)). Blank landlords on the map are fixed. Corporate claim emails go to the claims inbox.
+- **Waiting for a yes:** publishing the 'Distance unknown' text for outside options; applying the Furnished Finder agent migration, then its 20-home dry run ([#64](https://github.com/Novahavens/Interactive-map/pull/64)); the street-field rule.
+- **Done earlier today:** the blue "unavailable" pin on the map ([#56](https://github.com/Novahavens/Interactive-map/pull/56)).
 
 ## What changed, in plain words
 
@@ -38,14 +37,14 @@ Every database change made from 7 to 11 Dec is now a file in the repo. Each file
 
 ### 4. Street field (waiting for a yes)
 
-The street field should hold only the house number and street. City, state and zip go in their own columns. A rule is built. It fills blank columns and never overwrites one. When it is not sure, it leaves the row for a person to check. Renames run in small batches with a check after each.
+The street field should hold only the house number and street. City, state and zip go in their own columns. A rule is built. It fills blank columns and never overwrites one. When it is not sure, it leaves the row for a person to check. Column renames are dropped: Monday headings stay as they are.
 
 - Units (like "Apt 4") are moved to Terms and Notes, not dropped.
 - Building names (like "Aurum, 2055 Main St") are dropped from the name. Someone adds the building name to Terms and Notes by hand.
 
 ### 5. Furnished Finder details agent (switched off)
 
-A weekly job that fills blank bedrooms, bathrooms and monthly rent from Furnished Finder pages. It only fills empty cells, logs every attempt, and checks each value against a range before writing. It is switched off. The first run is a dry run: it reads pages and writes nothing, and a person checks a sample by eye (rent first).
+A weekly job that fills blank bedrooms, bathrooms and monthly rent from Furnished Finder pages. It only fills empty cells, logs every attempt, and checks each value against a range before writing. It is switched off. Two of William's guardrails are now in the file: a stop sign (three pages in a row that can't be read or written stop the run until a person checks the log) and a daily count of what it did ([#64](https://github.com/Novahavens/Interactive-map/pull/64)). The migration is not applied yet. The first run is a dry run: it reads pages and writes nothing, and a person checks a sample by eye (rent first).
 
 ### 6. Claims agent instructions
 
@@ -55,11 +54,10 @@ The claims agent's written rules match the rules above. The agent is still switc
 
 | Item | State | What is needed |
 |---|---|---|
-| Hand-made claims rules | Built, tested | Your yes to apply |
-| Street-field rule and renames | Built | Your yes, then batches of 25 |
-| Furnished Finder agent | Built, off | A dry run, then your yes |
-| Blue "unavailable" pin | In progress | Build finishes |
-| Owner-sync fix (blank owners on the map) | Found, not fixed | Your yes; one line of code, then a re-sync |
+| Street-field rule | Built | Your yes |
+| Furnished Finder agent | Built, off ([#64](https://github.com/Novahavens/Interactive-map/pull/64)) | Your yes to apply, then a 20-home dry run |
+| 'Distance unknown' text for outside options | Drafted in n8n, not published | Your yes to publish |
+| Amenities and availability for the Furnished Finder agent | Not decided | Your decision (William asked for them; the agent fills three fields today) |
 | Owner-change automation in monday | Stopped since 2 Dec | Someone with board-admin rights re-authorises it |
 
 ## How to undo
