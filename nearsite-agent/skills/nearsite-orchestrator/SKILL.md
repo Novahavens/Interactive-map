@@ -18,7 +18,7 @@ You coordinate the claims pipeline. You don't do the specialist work yourself; y
 | Stage | Sub-agent | Hands back | Gate before the next stage |
 |---|---|---|---|
 | New claim | `claim-intake` | normalized claim, needs pulled from the notes | duplicates merged |
-| Sourcing | `home-sourcing` | up to 20 ranked homes with a tick or X each | internal first; external only if fewer than 5 strong internal homes |
+| Sourcing | `home-sourcing` | up to 10 ranked homes with a tick or X each | internal first; external only if fewer than 5 strong internal homes |
 | Person picks | (map tool: tick or X) | accepted homes | only homes a person ticked go on |
 | Outreach | `landlord-outreach` | Sona text task or in-app draft per home | `submission-checker` outreach check passes |
 | Answers in | `landlord-outreach` | name, address, phone, availability, OK to call | landlord wrote yes to a call |

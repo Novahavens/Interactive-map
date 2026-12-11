@@ -206,6 +206,123 @@ export function parseStreetOnly(c: Pick<Candidate, "name" | "city" | "state" | "
   return { street, city, state, zip, oneline };
 }
 
+export type StreetOnlyColumns = Pick<Candidate, "name" | "city" | "state" | "zipcode"> & { address?: string | null };
+
+/** What the board's street field (the item name) should hold: house number, street name, and a unit if
+ *  there is one. City, state and zip belong in their own columns. */
+export type StreetOnlyProposal = {
+  /** "none": leave the name alone (already street-only, or not safe to touch). */
+  confidence: "sure" | "check" | "none";
+  name: string;
+  /** Fills for columns that are blank today. A column that has a value is never overwritten. */
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  reason: string;
+};
+
+/** One street-only rule for the property board's Name field. Reuses nameParts / fromStreetStart.
+ *  Never guesses: when it is not confident the name is left as it is ("none") or proposed for a
+ *  person to confirm ("check"). It never drops city, state or zip unless the same step stores them
+ *  in the columns, so the geocoder (which reads the columns) still finds the place.
+ *  Placeholders ("TBD - Chelsea Cir") keep their marker; only the city tail after the street goes. */
+export function streetOnlyName(c: StreetOnlyColumns): StreetOnlyProposal {
+  const keep = (reason: string): StreetOnlyProposal => ({ confidence: "none", name: c.name, city: null, state: null, zip: null, reason });
+  const tidy = tidyName(c.name);
+  if (/(?:^|[^0-9])\d{5,7}_\d{1,2}(?:[^0-9]|$)/.test(tidy)) return keep("listing id, not an address");
+  const ph = tidy.match(/^(\(?tbd\)?\s*[-–:]?\s*)(.*)$/i);
+  const marker = ph ? ph[1] : "";
+  const body = ph ? ph[2] : tidy;
+  const start = fromStreetStart(body);
+  const numbered = /^\d+[A-Za-z]?\s+\S/.test(start);
+  const prefixDropped = numbered && start !== body;
+
+  const parts = nameParts(body);
+  const lead = (numbered ? parts.street : body.split(",")[0]).toLowerCase().replace(/[.,]/g, " ").split(/\s+/).filter(Boolean);
+  const streetShaped = lead.length >= 2 && lead.length <= 8 && (SUFFIXES.has(lead.at(-1)!) || DIRS.has(lead.at(-1)!));
+  const tailInfo = !!(parts.city || parts.state || parts.zip);
+  if (!numbered) {
+    if (!streetShaped || !tailInfo) return keep(ph ? "placeholder" : "no street number");
+  }
+
+  // Unit: found here so the notes step can keep it; it is not written to the name.
+  const segs = start.replace(/,?\s*\b(?:usa|u\.s\.a\.?|us|united states(?: of america)?)\.?$/i, "").split(",").map((s) => s.trim()).filter(Boolean);
+  let unit = segs.slice(1).filter((s) => UNIT.test(s) && s.split(/\s+/).length <= 3).join(" ");
+  // A unit written in the same segment as the street: "123 Main St #12", "35 Van Gordon St Apt# 302 Lakewood".
+  if (!unit && numbered) unit = segs[0]?.match(/\s((?:apt|apartment|unit|suite|ste|bldg|building|lot|rm|room)\.?\s*#?\s*\w+|#\s*\w+)(?=\s|$)/i)?.[1]?.replace(/#\s+/, "#") ?? "";
+  // The name holds only the house number and street (team decision, 11 Dec 2026). A unit is not dropped:
+  // `unit` is returned by the caller's notes step so it lands in Terms and Notes.
+  const proposed = [marker.trim() ? marker.trim() + " " : "", parts.street].join("").replace(/\s+/g, " ").trim();
+
+  const why: string[] = [];
+  if (!tailInfo && numbered && (/\b\d{5}(?:-\d{4})?\s*$/.test(body) || [3, 2, 1].some((k) => !!stateCode(body.split(/\s+/).slice(-k).join(" ").replace(/[,.]/g, ""))))) {
+    return { confidence: "check", name: c.name, city: null, state: null, zip: null, reason: "name seems to end with a state or zip, but the end of the street could not be found" };
+  }
+  if (!tailInfo && !prefixDropped) {
+    // Nothing to move into a column: at most a unit written with a comma, or pasted distance text.
+    if (proposed === c.name.trim()) return keep("already street-only");
+    if (proposed.replace(/\s+/g, " ") === c.name.replace(/,/g, "").replace(/\s+/g, " ").trim()) return keep("already street-only (unit after a comma)");
+    return { confidence: "check", name: proposed, city: null, state: null, zip: null, reason: "only tidy-up: " + (c.name.trim() !== tidy ? "distance or link text" : "spacing") };
+  }
+  if (proposed === c.name.trim()) return keep("already street-only");
+
+  // Columns win; the name only fills blanks. A column that disagrees with the name needs a person.
+  const colState = stateCode(c.state);
+  if (colState && parts.state && colState !== parts.state) why.push(`state column ${colState} differs from name ${parts.state}`);
+  const colZip = clean(c.zipcode)?.match(/^(\d{5})(?:-\d{4})?$/)?.[1] ?? null;
+  if (colZip && parts.zip && colZip !== parts.zip) why.push(`zip column ${colZip} differs from name ${parts.zip}`);
+  let colCity = clean(c.city)?.replace(/[,.;:]+$/, "") ?? null;
+  let cityFix = false;
+  if (colCity && (/\d/.test(colCity) || colCity.length < 2)) { why.push(`city column looks wrong ("${colCity}")`); cityFix = true; colCity = null; }
+  else if (colCity && parts.city && !sameText(colCity, parts.city)) why.push(`city column ${colCity} differs from name ${parts.city}`);
+  if (parts.city && parts.city.length < 3) why.push(`city in name looks wrong ("${parts.city}")`);
+
+  // The map address, when there is one, must be this street. Its zip may fill a blank zip column.
+  // A city-level address ("Kansas City, MO") says nothing about the street, so it is not compared.
+  let addrZip: string | null = null;
+  const addr = clean(c.address);
+  if (addr) {
+    const seg = addr.split(",").map((x) => x.trim());
+    // OpenStreetMap-style text puts the house number alone in front: "4777, Walea Drive, ..."
+    const aStreet = /^\d+[A-Za-z]?$/.test(seg[0]) ? `${seg[0]} ${seg[1] ?? ""}`.trim() : seg[0];
+    const aWords = aStreet.toLowerCase().replace(/[.,]/g, " ").split(/\s+/).filter(Boolean);
+    const aIsStreet = /^\d/.test(aWords[0] ?? "") || SUFFIXES.has(aWords.at(-1) ?? "") || DIRS.has(aWords.at(-1) ?? "");
+    if (numbered && aIsStreet && streetCore(aStreet) !== streetCore(parts.street)) why.push(`map address street "${aStreet.trim()}" differs`);
+    // Same street, other house number: the pin is on the neighbour.
+    else if (numbered && /^\d/.test(aWords[0] ?? "") && aWords[0] !== parts.street.toLowerCase().split(/\s+/)[0]) why.push(`house number differs from map address "${aStreet.trim()}"`);
+    // "street, City, ST 12345": the city must agree too (it catches typos like "fresco" for Frisco).
+    const plain = seg.length >= 3 && /^[A-Za-z]{2}\s+\d{5}/.test(seg[2]);
+    if (plain && parts.city && !colCity && !sameText(parts.city, seg[1])) why.push(`city in name "${parts.city}" differs from map address "${seg[1]}"`);
+    addrZip = seg.slice(1).map((x) => x.match(/^(?:[A-Za-z]{2}\s+)?(\d{5})(?:-\d{4})?$/)?.[1]).find(Boolean) ?? null;
+  }
+
+  const fill = {
+    city: colCity ? null : parts.city,
+    state: colState ? null : parts.state,
+    zip: clean(c.zipcode) ? null : (parts.zip ?? addrZip),
+  };
+  const finalState = colState ?? parts.state;
+  const finalCity = colCity ?? parts.city;
+  const finalZip = colZip ?? parts.zip ?? addrZip;
+  if (!finalState) why.push("no state to store");
+  if (!finalCity && !finalZip) why.push("no city or zip to store");
+  if (clean(c.zipcode) && !colZip) why.push("zip column holds text, not a zip");
+
+  const words = parts.street.toLowerCase().replace(/[.,]/g, " ").split(/\s+/).filter(Boolean);
+  if (numbered && (!words.slice(1).some((w) => SUFFIXES.has(w) || DIRS.has(w)) || words.length > 8)) why.push("street shape unclear");
+  if (prefixDropped) why.push(`building or marketing text in front dropped: "${body.slice(0, body.length - start.length).replace(/[\s,:–-]+$/, "")}"`);
+  if (!numbered) why.push("no street number");
+  if (ph) why.push("placeholder marker kept");
+  if (numbered && !/,/.test(start.replace(/^[^,]*/, "")) && !prefixDropped) why.push("city and state are not comma-separated");
+  if (c.name.replace(/[\s,;-]+$/, "").replace(/\s+/g, " ") !== tidy.replace(/\s+/g, " ")) why.push("distance or link text removed");
+  if (/\b\d{5}\b.*\b\d{5}\b/.test(body.replace(/^[^,]*/, "")) || segs.length > 6) why.push("name repeats or has extra text");
+  if (/\b(?:\d+\s*(?:br|bd|ba|bed|bath)\b|\d+\/\d+\b|sfh|sqft|unfurnished|furnished)|\$\s*\d/i.test(tidy.replace(/^[^,]*/, ""))) why.push("marketing text after the address would be dropped");
+  if (cityFix) fill.city = parts.city;
+
+  const sure = why.length === 0 || (why.length === 1 && why[0] === "distance or link text removed");
+  return { confidence: sure ? "sure" : "check", name: proposed, ...fill, reason: why.length ? why.join("; ") : "full address in name; parts stored in columns" };
+}
+
 /** Address from a listing link's slug: Zillow /homedetails/, Trulia /p/ or /home/, Redfin. */
 export function parseListingUrl(link: string | null | undefined): Query | null {
   if (!link) return null;
