@@ -170,7 +170,7 @@ Checked on 7 Dec 2026 against the live `/api/health`, which answers `ok` with ev
 | Nearsite submit through TinyFish | ⏸ Built and tested against a stand-in, **off**. **Not yet run on the real Nearsite**: needs one saved sign-in and a look-only run to confirm the forms | [Runbook](docs/GO-LIVE-RUNBOOK.md) S8 |
 | Messenger extension (Message landlord, Send all) | ⏸ Built, unpublished. Send all's batch is in the bundled extension; its own send setting is off by default, so it fills and a person presses Send. Site boxes not yet checked in a signed-in Chrome | Load unpacked; not on the Chrome Web Store ([runbook](docs/GO-LIVE-RUNBOOK.md) S6) |
 | Slack approval card | ⏸ Built and tested, **not deployed** | [Runbook](docs/GO-LIVE-RUNBOOK.md) S7 |
-| Road miles for *Distance to Loss* | 🚧 Draft [PR #35](https://github.com/Novahavens/Interactive-map/pull/35). Its migration is already in the live database ([see below](#-database-status)) | Not merged |
+| Road miles for *Distance to Loss* | ✅ Merged in [PR #35](https://github.com/Novahavens/Interactive-map/pull/35). Off until `ROAD_DISTANCE=on` in Vercel and `ROAD_DISTANCE_PROVIDER = google` in `sync_config` | Merged, switched off |
 
 ---
 
@@ -281,7 +281,7 @@ Tap a pin or a row. The panel holds these parts, top to bottom:
 ### 6 · Add to claim
 
 - Creates **one** sub-item on the selected claim with status **To Do**. Never *Ready to Submit*, because a new option hasn't been vetted yet. It is linked to the property.
-- Fills **Distance to Loss (mi)**: the straight-line distance from the loss address, to two decimals. Left blank if the claim has no loss address or the property isn't on the map.
+- Fills **Distance to Loss (mi)**: the driving distance from the loss address when road miles are on (`ROAD_DISTANCE=on`, see [docs/ROAD-DISTANCE.md](docs/ROAD-DISTANCE.md)); otherwise the straight-line distance. Left blank if the claim has no loss address or the property isn't on the map.
 - The pin turns black. One at a time is deliberate: it is the quality gate.
 - Red properties can't be added, whether the group or the owner says DO NOT USE.
 - Options added by hand in Monday aren't touched.
@@ -806,7 +806,7 @@ sequenceDiagram
 | `GET /api/properties/[id]` | Full property record, with `map_status`, `map_reason` and `other_claims` | `property_detail`, `property_map_status`, `property_claim_options` |
 | `POST /api/properties/[id]/edit` | `{ ok, detail, noted, mirrored }`. Body `{ editor, changes, base, source? }`. Validates; rate-limited (30 per IP per 10 min, 20 saved edits per property per hour, 500 a day). Answers 409 `conflict` with Monday's values if they changed. Writes Monday, mirrors Supabase, posts the change note. 409 `busy`, 413, 429, 502 `monday_error`, 403/503 `editing_off`. See [docs/LISTING-EDITS.md](docs/LISTING-EDITS.md) | `listing_edit_guard` / `_mirror` / `_finish`, Monday `change_multiple_column_values`, `create_update` |
 | `POST /api/properties/[id]/flag-link` | `{ ok, alreadyFlagged, noted }`. Sets *ZZ.Status = BAD LINK* and posts an update. 409 if reported in the last 24 h; 429 over 10 per IP per 10 min or 300 a day | `flag_link_guard` / `flag_link_undo`, Monday `change_column_value`, `create_update` |
-| `POST /api/claim/add` | Creates the linked sub-item (status *To Do*) and writes *Distance to Loss* into `numeric_mm7np0z7`. Refuses a red property, by group or owner | Monday, `property_map_status`, `property_distance_miles` |
+| `POST /api/claim/add` | Creates the linked sub-item (status *To Do*) and writes *Distance to Loss* into `numeric_mm7np0z7` (road miles when `ROAD_DISTANCE=on`). Refuses a red property, by group or owner | Monday, `property_map_status`, `road-distance` function (else `property_distance_miles`) |
 
 ### Claims
 
@@ -905,7 +905,7 @@ Checked against the live database on 7 Dec 2026. The map's migrations live in `s
 |---|---|---|---|
 | `20261126_map_agent.sql` (recorded as `map_agent_housing_read_functions`) | Housing agent read functions | ✅ Applied | Checked by `tests/sql/map-agent-rollback.sql` |
 | `landlord_address`, `landlord_replies` (26 Nov) | Landlord reply address fill | ✅ Applied | |
-| `20261201_road_distance.sql` | Road miles for *Distance to Loss* | ⚠️ **Applied, but its file is only on draft PR #35** | Not on `main`. This is why the Supabase Preview check fails on `main` ([Troubleshooting](#-troubleshooting)) |
+| `20261201_road_distance.sql` | Road miles for *Distance to Loss* | ✅ Applied; file now on `main` (PR #35) | Switched off until `ROAD_DISTANCE=on` |
 | `20261207_map_score_rubric.sql` | The two matchers score with the rubric | ✅ Applied 7 Dec 2026 | The earlier matchers are kept as `typed_match_claim_pre_rubric` and `nearsite_match_claim_pre_rubric`. Undo steps are in the file header |
 | `20261127_agent_graph.sql` | Claims-agent step on the map | ❌ Not applied | Needed for `agentGraph` |
 | `20261201_map_agent_cockpit.sql` | Read-only cockpit view | ❌ Not applied | Waits for approval: Will and Virginia to approve go-live, Fuzz to say go (per the file's header) |
