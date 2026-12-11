@@ -33,7 +33,7 @@ import SortToggle, { readSortChoice, saveSortChoice } from "./SortToggle";
 import OutreachLine from "./property/OutreachLine";
 import { Section } from "./property/parts";
 import { useEditSession, type SavedOutcome } from "./property/edit-session";
-import { STATUS_ORDER, asMapStatus, passesFilters, type MapStatus, type PinFilters } from "@/lib/status";
+import { PIN_ORDER, asMapStatus, passesFilters, pinStatus, type PinFilters, type PinStatus } from "@/lib/status";
 import ClaimBrief, { claimGlance } from "./ClaimBrief";
 import ClaimAgentLine from "./ClaimAgentLine";
 import ClaimCockpit from "./cockpit/ClaimCockpit";
@@ -54,7 +54,7 @@ interface Props {
 }
 
 type Center = { lat: number; lng: number; address: string; source: "claim" | "search" };
-const NONE_HIDDEN: Record<MapStatus, boolean> = { green: false, yellow: false, red: false };
+const NONE_HIDDEN: Record<PinStatus, boolean> = { green: false, yellow: false, red: false, unavailable: false };
 /** Pixels the open chat window covers on the map's right edge (lg+). */
 const CHAT_AVOID = { right: 384, bottom: 0 };
 /** How many outside rows get the agent's "why" line. */
@@ -642,8 +642,8 @@ export default function MapApp({ claimId: initialClaimId, apiKey, mapId }: Props
 
   // The legend counts what the other filters leave in view, so a hidden colour still shows its number.
   const statusCounts = useMemo(() => {
-    const counts: Record<MapStatus, number> = { green: 0, yellow: 0, red: 0 };
-    for (const p of pins) if (passesFilters(p, { ...filters, hidden: NONE_HIDDEN })) counts[asMapStatus(p.map_status)]++;
+    const counts: Record<PinStatus, number> = { green: 0, yellow: 0, red: 0, unavailable: 0 };
+    for (const p of pins) if (passesFilters(p, { ...filters, hidden: NONE_HIDDEN })) counts[pinStatus(p)]++;
     return counts;
   }, [pins, filters]);
 
@@ -676,7 +676,7 @@ export default function MapApp({ claimId: initialClaimId, apiKey, mapId }: Props
       }}
     />
   );
-  const activeFilters = (filters.pets ? 1 : 0) + (filters.photos ? 1 : 0) + (filters.priced ? 1 : 0) + STATUS_ORDER.filter((s) => filters.hidden[s]).length;
+  const activeFilters = (filters.pets ? 1 : 0) + (filters.photos ? 1 : 0) + (filters.priced ? 1 : 0) + PIN_ORDER.filter((s) => filters.hidden[s]).length;
   const controlsBlock = (touch: boolean) => (
     <div className="flex flex-col gap-2.5 border-b border-line p-3">
       {searchBlock}

@@ -8,7 +8,7 @@ import MapKey from "@/components/MapKey";
 import { buildAttachedPin, buildLossPin, buildPropertyPin } from "@/components/MapCanvas";
 import { buildOutsidePin } from "@/components/map/outside-pin";
 import { outsidePassesFilters, outsideStyleKey, outsideZIndex, pinnableOutside } from "@/lib/outside-pins";
-import type { MapStatus } from "@/lib/status";
+import type { MapStatus, PinStatus } from "@/lib/status";
 import type { OutsideHome } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -36,8 +36,8 @@ const OURS: { id: string; name: string; status: MapStatus; rate: string; lat: nu
   { id: "9900000103", name: "40 Made Up Way", status: "yellow", rate: "$2.7k", lat: 36.112, lng: -96.004 },
   { id: "9900000104", name: "6 Pretend Pl", status: "red", rate: "$1.9k", lat: 36.146, lng: -96.02 },
 ];
-const NONE_HIDDEN: Record<MapStatus, boolean> = { green: false, yellow: false, red: false };
-const COUNTS: Record<MapStatus, number> = { green: 14, yellow: 31, red: 5 };
+const NONE_HIDDEN: Record<PinStatus, boolean> = { green: false, yellow: false, red: false, unavailable: false };
+const COUNTS: Record<PinStatus, number> = { green: 14, yellow: 31, red: 5, unavailable: 4 };
 
 export default function MapLayerPreview() {
   if (process.env.NODE_ENV === "production") notFound();
@@ -52,11 +52,12 @@ export default function MapLayerPreview() {
           <ThemeButton />
         </header>
 
-        <Block title="Our pins today, for comparison" note="Green circle, yellow diamond, red square, on this claim, loss, a group. Unchanged.">
+        <Block title="Our pins today, for comparison" note="Green circle, yellow diamond, red square, blue triangle when unavailable, on this claim, loss, a group.">
           <Stage testId="stage-ours">
             <Cell label="Used before"><Pin build={() => buildPropertyPin("green", false, false, true, "$2.9k", "18 Invented Rd")} /></Cell>
             <Cell label="Neutral"><Pin build={() => buildPropertyPin("yellow", false, false, true, "$2.7k", "40 Made Up Way")} /></Cell>
             <Cell label="Do not use"><Pin build={() => buildPropertyPin("red", false, false, true, "$1.9k", "6 Pretend Pl")} /></Cell>
+            <Cell label="Unavailable"><Pin build={() => buildPropertyPin("unavailable", false, false, true, "$2.4k", "12 Sample Ct")} /></Cell>
             <Cell label="Neutral, approximate"><Pin build={() => buildPropertyPin("yellow", false, false, true, "$2.6k", "9 Sample Sq", true)} /></Cell>
             <Cell label="On this claim"><Pin build={() => buildAttachedPin(false, false, "$2.2k", "912 Example St")} /></Cell>
             <Cell label="Loss"><Pin build={buildLossPin} /></Cell>
@@ -247,7 +248,7 @@ function Abs({ children, style, ...rest }: React.HTMLAttributes<HTMLDivElement>)
 
 function RailStates() {
   const [hidden, setHidden] = useState(NONE_HIDDEN);
-  const toggle = (s: MapStatus) => setHidden((h) => ({ ...h, [s]: !h[s] }));
+  const toggle = (s: PinStatus) => setHidden((h) => ({ ...h, [s]: !h[s] }));
   const [off, setOff] = useState(false);
   const rows: { label: string; testId: string; node: React.ReactNode }[] = [
     { label: "Today (feature off: no Outside pill)", testId: "rail-today", node: <MapKey variant="rail" counts={COUNTS} hidden={hidden} onToggle={toggle} /> },

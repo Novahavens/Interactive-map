@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { MarkerClusterer, SuperClusterAlgorithm } from "@googlemaps/markerclusterer";
 import type { Pin, AttachedPin, OutsideHome } from "@/lib/types";
-import { STATUS, asMapStatus, passesFilters, type MapStatus, type PinFilters } from "@/lib/status";
+import { PIN_LOOK, passesFilters, pinStatus, type PinFilters, type PinStatus } from "@/lib/status";
 import { loadGoogleMaps } from "@/lib/google";
 import { hasCoords, outsidePassesFilters, outsideStyleKey, outsideZIndex, OUTSIDE_PIN_CAP } from "@/lib/outside-pins";
 import { buildOutsidePin } from "./map/outside-pin";
@@ -251,7 +251,7 @@ export default function MapCanvas({
         toRemove.push(m);
         m = undefined;
       }
-      const status = asMapStatus(p.map_status);
+      const status = pinStatus(p);
       const selected = selectedId === p.monday_item_id;
       const shown = passesFilters(p, filters);
       if (!m) {
@@ -486,7 +486,7 @@ export function buildLossPin(): HTMLElement {
 }
 
 export function buildPropertyPin(
-  status: MapStatus,
+  status: PinStatus,
   selected: boolean,
   hovered: boolean,
   shown: boolean,
@@ -503,11 +503,11 @@ export function buildPropertyPin(
   if (approximate) classes.push("nh-pin--approx");
   wrap.className = classes.join(" ");
   wrap.setAttribute("role", "button");
-  const label = status === "green" ? "used before" : status === "red" ? "do not use" : "neutral";
+  const label = status === "green" ? "used before" : status === "red" ? "do not use" : status === "unavailable" ? "unavailable" : "neutral";
   wrap.setAttribute("aria-label", `${name}, ${chip}, ${label}${approximate ? ", approximate location" : ""}`);
   wrap.innerHTML = `
     <span class="nh-pin__chip">
-      <span class="nh-dot nh-dot--${STATUS[status].shape}" style="background:${STATUS[status].color}"></span>
+      <span class="nh-dot nh-dot--${PIN_LOOK[status].shape}" style="background:${PIN_LOOK[status].color}"></span>
       ${approximate ? '<span class="nh-pin__approx" aria-hidden="true">≈</span>' : ""}
       <span>${chip}</span>
     </span>
