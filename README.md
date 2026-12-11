@@ -412,7 +412,7 @@ Our own database comes first. Outside sources fill the gap, and the map names wh
 | # | Source | What it gives | How it's reached | Switch | State |
 |---|---|---|---|---|---|
 | 1 | **Our PROPERTY DATABASE** (Monday mirror) | Every property we hold, with pins and history | Supabase functions | always | ✅ Live |
-| 2 | **Furnished Finder** and **Zillow** | Outside homes, as Z and F pins and rows | The **Search Chat** workflow in n8n (`MAP_CHAT_URL`) runs the search and answers when it is done (up to about two minutes) | `outside`, `chat` | ⏸ Off |
+| 2 | **Furnished Finder** and **Zillow** | Outside homes, as Z and F pins and rows | The **Search Chat** workflow in n8n (`MAP_CHAT_URL`) runs the search and answers when it is done (up to about two minutes) | `outside`, `chat` | ✅ `outside` live since 11 Dec 2026, Furnished Finder only. ⏸ `chat` off (needs `MAP_CHAT_TOKEN`) |
 | 3 | **Coordinates** for listings | Exact or approximate pins | `property-locate` reads Furnished Finder listing pages through **Firecrawl**. **US Census** and **Geocodio** place street addresses | always (server job) | ✅ Live |
 | 4 | **A landlord's reply** | Fills in a missing Furnished Finder address. Paste the reply into the outside panel | `POST /api/outside/[listingId]/landlord-reply` | `outside` | ⏸ Off |
 | 5 | **Owner phone lookup** | A phone number for a property that has none | Your phone-lookup webhook (`MAP_PHONE_URL`, optional `MAP_PHONE_TOKEN`). Its provider is not named in this repository | `findPhone` | ⏸ Off |
@@ -917,6 +917,7 @@ Checked against the live database on 7 Dec 2026. The map's migrations live in `s
 | `20261211c` (recorded 11 Dec) | **Louise's matching rules for Nearsite claims** | ✅ Applied, **live** | Switch: `nearsite_config.match_rules.enabled`. Set it to `false` to go back to the old behaviour exactly |
 | `20261211_typed_match_rules.sql` | Hand-made claims use the same rules | ✅ Applied 11 Dec 2026, **live** | Same switch as Nearsite claims (`match_rules.enabled`). The old function is saved in `nearsite_fn_backup` |
 | `20261211e_auto_search_sources_and_20mi_cap.sql` | Automatic searches use Furnished Finder only; no saved search past 20 miles | ✅ Applied 11 Dec 2026, **live** | Searches a person runs still use `search.sources`. Undo steps are in the file header |
+| `20261211f_external_search_on_ff_only.sql` | External searches on, Furnished Finder only for everyone | ✅ Applied 11 Dec 2026, **live** | A config change: `search.enabled` on, Zillow off in `search.sources`, older claims not searched. Undo steps are in the file header |
 | `20261211_ff_enrich.sql` | Furnished Finder details agent (functions and log) | ❌ Not applied | Switched off. Applies with the agent's dry run |
 
 Every migration here is additive except `20261207_map_score_rubric.sql`, which replaces the two matcher functions and keeps copies of the old ones. The 8 Dec auto-options functions were replaced too; no earlier copy was saved, so their undo is partial (their file headers explain it). The six not yet applied are step S1 of the [runbook](docs/GO-LIVE-RUNBOOK.md).

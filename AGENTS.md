@@ -40,7 +40,7 @@
 - Decision: all DB writes via SECURITY DEFINER RPCs gated by listing_edit_key_ok(MAP_EDIT_KEY) — Reason: app holds only publishable key
 - Decision: landlord replies via paste-in box, not phone matching — Reason: Furnished Finder listings have no phones; replies arrive via Furnished Finder messaging
 - Decision: repeated street in a landlord reply uses the first mention with a zip or city plus state — Reason: keeping the last mention lost the place
-- Decision: all live switches off (MAP_FEATURES unset in prod, claims agent switches off) — Reason: staged rollout, kill switches
+- Decision: live switches stay off except outside homes on the map (MAP_FEATURES=outside in prod since 11 Dec); chat, addOutside, cockpit and the claims agent switches stay off — Reason: staged rollout, kill switches; owner turned external searches on 11 Dec
 - Decision: the map (cockpit) is the team's tool, not the Monday Search Chat panel or the Slack agent; approvals stay in Slack — Reason: user direction
 - Decision: while n8n scheduled runs were blocked (from 28 Nov 2026), the Nearsite orchestrator ran by hand every 30 min — Reason: claims must keep flowing; re-publishing did not revive schedules, the block was account-level
 - Decision: polling jobs cut to every 15 min (Slack follow-ups from 5, property images from 1); Prospect CRM job left at 5 min — Reason: reduce run usage; the CRM job's draft holds unpublished changes
@@ -63,7 +63,7 @@
 - Decision: Louise's match_rules (max 10, rings 5/10/15/20, excluded sites, bad links skipped, 'DB · site' label) live for Nearsite claims and, since 11 Dec, hand-made claims; one kill switch match_rules.enabled for both — Reason: Louise feedback 9 Dec; one switch restores old behaviour exactly
 - Decision: corporate Nearsite claims emailed to claims inbox only, one email per claim, no Slack; insurance stays William + inbox CC + Slack; digest_threshold 100 — Reason: owner choice 11 Dec; Louise fishes from new-claim emails; summary emails hid claims
 - Decision: never change Monday column headings; column rename plan dropped; align fields in code if needed — Reason: owner instruction 11 Dec
-- Decision: automatic searches (requested_by='auto') use search.auto_sources (Furnished Finder only); searches a person runs keep search.sources incl. Zillow — Reason: one switch fed both; Louise wants no Zillow from bot, AMs still add by hand
+- Decision: every search uses Furnished Finder only since 11 Dec 17:22 UTC (search.sources and search.auto_sources, Zillow off for people too); search.enabled is on with start_after moved to the switch time so older claims are not searched; a person can still add a Zillow home by hand — Reason: owner's word 11 Dec, replaces the earlier rule that people kept Zillow
 - Decision: 20 miles is the hard cap everywhere (search_version clamp, chat steps of 5, FF map box inscribed in circle) — Reason: Louise: beyond 20 mi is manual AM search; inscribed box trades some coverage for never exceeding 20
 - Decision: option origin label '<where> · <site>' with DB / Search / Hand, in link text and why line, no new Monday column — Reason: Louise wants origin visible; owner said no Monday heading changes
 - Decision: auto_options follow-ups (B3/C6/C7, B5/C8) and config tidy A2-A6 deferred — Reason: auto_options off; keep kill-switch fallback identical to old behaviour
