@@ -46,11 +46,14 @@ For a person or an AI agent picking this repo up cold. Read this section first; 
 
 One Next.js app (the **property map**) plus one Python plugin (the **claims agent**, in `nearsite-agent/`). Together they take a housing claim from arrival to a submitted option. The map is live. The claims agent is built and switched off.
 
-### Where things stand (7 Dec 2026)
+### Where things stand (8 Dec 2026)
 
-- **Live:** the map, Quo call and text, claim intake, and the home scoring in the database (the rubric, applied 7 Dec 2026).
+> **Current status and what we are waiting on before go-live: [docs/STATUS-BEFORE-GO-LIVE.md](docs/STATUS-BEFORE-GO-LIVE.md).** Keep that page current; it is the hand-off point.
+
+- **Live:** the map, Quo call and text, claim intake, and the home scoring in the database (the rubric, applied 7 Dec 2026; its five decisions approved 8 Dec 2026).
 - **Built and off:** the housing-agent features, the cockpit, the claims agent, landlord texts and AI calls, Send all, the Slack approval, the Nearsite submit.
 - **Not applied:** six database migrations for the agent and the cockpit ([Database status](#-database-status)).
+- **Waiting on:** three answers from the approver (pricing, proposal contact, Quo line settings) and a few account jobs for the owner. Then a private **test lane** on the owner's word **"go on the test lane"**.
 - **Go-live** starts only when the owner says **"ready to switch on"**, and then follows [docs/GO-LIVE-RUNBOOK.md](docs/GO-LIVE-RUNBOOK.md) one step at a time.
 
 ### Read in this order
@@ -58,13 +61,14 @@ One Next.js app (the **property map**) plus one Python plugin (the **claims agen
 | # | File | What it gives you |
 |---|---|---|
 | 1 | [`CLAUDE.md`](CLAUDE.md) (same text in [`AGENTS.md`](AGENTS.md)) | The working rules and every past decision with its reason |
-| 2 | This README | What each part does, the routes, the data, how to run it |
-| 3 | [`docs/GO-LIVE-RUNBOOK.md`](docs/GO-LIVE-RUNBOOK.md) | The go-live steps S0 to S8, the kill switches, the undo for each step |
-| 4 | [`docs/PRD-hands-off-go-live.md`](docs/PRD-hands-off-go-live.md) | The build spec for the claims agent, with requirement ids |
-| 5 | [`docs/HANDS-OFF-CLAIMS-FLOW.md`](docs/HANDS-OFF-CLAIMS-FLOW.md) | The agreed flow in plain words, and who decides what |
-| 6 | [`docs/scoring-rubric.md`](docs/scoring-rubric.md) | How homes are ranked, and what changed in the database |
-| 7 | [`nearsite-agent/README.md`](nearsite-agent/README.md) | The claims agent: layout, safety gate, how to verify |
-| 8 | [`.10x/status.md`](.10x/status.md) | Step-by-step history of what was built and checked |
+| 2 | [`docs/STATUS-BEFORE-GO-LIVE.md`](docs/STATUS-BEFORE-GO-LIVE.md) | Where we are today and exactly what we are waiting on before go-live |
+| 3 | This README | What each part does, the routes, the data, how to run it |
+| 4 | [`docs/GO-LIVE-RUNBOOK.md`](docs/GO-LIVE-RUNBOOK.md) | The go-live steps S0 to S8, the kill switches, the undo for each step |
+| 5 | [`docs/PRD-hands-off-go-live.md`](docs/PRD-hands-off-go-live.md) | The build spec for the claims agent, with requirement ids |
+| 6 | [`docs/HANDS-OFF-CLAIMS-FLOW.md`](docs/HANDS-OFF-CLAIMS-FLOW.md) | The agreed flow in plain words, and who decides what |
+| 7 | [`docs/scoring-rubric.md`](docs/scoring-rubric.md) | How homes are ranked, and what changed in the database |
+| 8 | [`nearsite-agent/README.md`](nearsite-agent/README.md) | The claims agent: layout, safety gate, how to verify |
+| 9 | [`.10x/status.md`](.10x/status.md) | Step-by-step history of what was built and checked |
 
 ### Rules that always apply
 
@@ -155,7 +159,7 @@ Behind the scenes:
 
 ## 📊 Status board
 
-Checked on 7 Dec 2026 against the live `/api/health`, which answers `ok` with every housing-agent switch off. Everything in the hands-off flow is now built and switched off; turning it on is the [go-live runbook](docs/GO-LIVE-RUNBOOK.md), which starts on the owner's word.
+Checked on 8 Dec 2026 against the live `/api/health`, which answers `ok` with every housing-agent switch off. Everything in the hands-off flow is now built and switched off; turning it on is the [go-live runbook](docs/GO-LIVE-RUNBOOK.md), which starts on the owner's word.
 
 | Part | State | How to turn it on |
 |---|---|---|
@@ -167,9 +171,10 @@ Checked on 7 Dec 2026 against the live `/api/health`, which answers `ok` with ev
 | Claims-agent step on the map (`agentGraph`) | ⏸ Built, **off**. Migration **not applied** | `MAP_FEATURES` + migration ([runbook](docs/GO-LIVE-RUNBOOK.md) S1, S2) |
 | Hands-off cockpit and *Search furnished homes* (`cockpit`) | ⏸ Built, **off**. Two migrations **not applied** | `MAP_FEATURES` names `cockpit` (`all` leaves it off) + migrations ([runbook](docs/GO-LIVE-RUNBOOK.md) S1, S2) |
 | Comms log and who works each claim (`agent_comms`, `agent_assignments`) | ⏸ Built, **off**. Migration **not applied** | Agent migration 003 ([runbook](docs/GO-LIVE-RUNBOOK.md) S1) |
-| Nearsite submit through TinyFish | ⏸ Built and tested against a stand-in, **off**. **Not yet run on the real Nearsite**: needs one saved sign-in and a look-only run to confirm the forms | [Runbook](docs/GO-LIVE-RUNBOOK.md) S8 |
+| Nearsite submit through TinyFish | ⏸ Built and tested against a stand-in, **off**. Nearsite sign-in saved in the TinyFish profile (8 Dec). It can sign itself back in from TinyFish's password store, on Nearsite only ([#51](https://github.com/Novahavens/Interactive-map/pull/51)). **Not yet run on the real Nearsite**: needs a look-only run to confirm the forms | [Runbook](docs/GO-LIVE-RUNBOOK.md) S8 |
 | Messenger extension (Message landlord, Send all) | ⏸ Built, unpublished. Send all's batch is in the bundled extension; its own send setting is off by default, so it fills and a person presses Send. Site boxes not yet checked in a signed-in Chrome | Load unpacked; not on the Chrome Web Store ([runbook](docs/GO-LIVE-RUNBOOK.md) S6) |
-| Slack approval card | ⏸ Built and tested, **not deployed** | [Runbook](docs/GO-LIVE-RUNBOOK.md) S7 |
+| Slack approval card | ⏸ Built and tested, **not deployed**. Posts as the *Nova Havens Claims* Slack app ([#52](https://github.com/Novahavens/Interactive-map/pull/52)); the app is not created yet | [Runbook](docs/GO-LIVE-RUNBOOK.md) S7 |
+| Automatic outside search (old n8n job 14, not in this repo) | ✅ **Live**. Since 8 Dec it adds only homes whose landlord we can reach (Furnished Finder today), within 10 miles when known, Furnished Finder first ([details](docs/STATUS-BEFORE-GO-LIVE.md#5-change-on-8-dec-2026-the-automatic-outside-search)) | Settings in Supabase `nearsite_config` (`auto_options`) |
 | Road miles for *Distance to Loss* | 🚧 Draft [PR #35](https://github.com/Novahavens/Interactive-map/pull/35). Its migration is already in the live database ([see below](#-database-status)) | Not merged |
 
 ---
@@ -426,6 +431,8 @@ Our own database comes first. Outside sources fill the gap, and the map names wh
 2. **The agreed flow (1 Dec 2026) names Furnished Finder and Zillow.**
 3. The agent's sourcing notes (`nearsite-agent/skills/home-sourcing`) also list Airbnb, VRBO and Facebook Marketplace as later fallbacks. **Confirm before switching on** whether the search should use them.
 
+**The automatic outside search** (the older n8n job that adds options to live claims, 8 Dec 2026) adds only homes whose landlord we can reach, which today means Furnished Finder only. It skips apartment-building pages, room-only listings and anything known to be over 10 miles away, and puts Furnished Finder and the nearest homes first. Zillow stays in *Find homes* for a person to add by hand. On the board, an outside option's name ends in "· Furnished Finder" and its *Why* column says "Outside search … Added automatically"; our own homes are named by address with miles and carry a score.
+
 An outside home is marked *unverified* until its landlord confirms. Nothing is messaged from the map until someone presses Send in the listing's own site.
 
 ### Known limits
@@ -433,6 +440,7 @@ An outside home is marked *unverified* until its landlord confirms. Nothing is m
 - **Furnished Finder refused the cloud browser** (Cloudflare). Its listing pages are read through Firecrawl, and the messenger extension runs in a signed-in Chrome.
 - **Most Furnished Finder homes have no coordinates.** They show as dashed, approximate pins (≈) or as rows only.
 - **Outside homes carry no score yet.** Rank orders them.
+- **Furnished Finder homes added automatically show no miles**, because their map location is not stored. They can't yet be sorted or capped by distance.
 - **The message boxes' selectors are a first guess.** Each site's box must be checked once in a signed-in Chrome. If a box isn't found, the extension copies the draft to the clipboard and tells the person to paste it.
 
 ---
@@ -474,7 +482,8 @@ An automated browser runs a whole task from one written instruction, and nobody 
 
 ### What is still needed before it can run
 
-- **One saved Nearsite sign-in.** A person signs in once on TinyFish's own setup page. Passwords are never typed in chat or put in a file.
+- ~~**One saved Nearsite sign-in.**~~ Done 8 Dec 2026: saved in the TinyFish profile and checked. Passwords are never typed in chat or put in a file.
+- **The shared login in TinyFish's password store**, and its id in the private settings (`nearsite.vault_credential_ids`), so the robot can sign back in when its session expires ([#51](https://github.com/Novahavens/Interactive-map/pull/51)).
 - **One look-only run.** It reads the real forms. Until it has been compared with the agent's field list (`nearsite-agent/skills/nearsite-submit/references/forms.md`), that list is unconfirmed and no run that types goes ahead.
 - **Photos** are added by a person for now. A run uploads no files.
 
@@ -1144,6 +1153,10 @@ Everything here is merged to `main`. All of it is **switched off** until its swi
 
 | | Change | PR |
 |---|---|---|
+| 🔎 | **Automatic outside search tightened** (live, database side). Only homes whose landlord we can reach (Furnished Finder today), within 10 miles when known, nearest first; no apartment-building pages or rooms | — |
+| 🔐 | **The Nearsite robot can sign itself back in** from TinyFish's password store, on Nearsite only; every other site is still refused | [#51](https://github.com/Novahavens/Interactive-map/pull/51) |
+| 💬 | **The approval card posts as our own Slack app**, *Nova Havens Claims* | [#52](https://github.com/Novahavens/Interactive-map/pull/52) |
+| 🏠 | **Cockpit shows each home's rank, size, distance, rate and match** | [#49](https://github.com/Novahavens/Interactive-map/pull/49) |
 | 🧮 | **The map's home scores follow the rubric**, live in the database since 7 Dec. A thin margin is flagged, not ranked last, and the first ten places go to homes that clear the margin floor | [#44](https://github.com/Novahavens/Interactive-map/pull/44), [#45](https://github.com/Novahavens/Interactive-map/pull/45) |
 | 🤝 | **The hands-off claims agent, complete and switched off.** Comms log and assignments, one claim id everywhere, go-live preflight and runbook, Nearsite submit behind a safety gate, Send all in the extension | [#42](https://github.com/Novahavens/Interactive-map/pull/42) |
 | 🧭 | **Hands-off claims cockpit in the map** (`cockpit`). The claim's homes, the contact ladder, the comms log and approval, the *Search furnished homes* switch per claim, and *Send all*. Migrations not applied | [#36](https://github.com/Novahavens/Interactive-map/pull/36), [#40](https://github.com/Novahavens/Interactive-map/pull/40) |
