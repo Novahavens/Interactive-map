@@ -1,4 +1,5 @@
--- NOT APPLIED. New-claim emails for corporate Nearsite claims, and one email per claim (11 Dec 2026).
+-- APPLIED 11 Dec 2026 15:21 UTC (database version 20261211152116, with Notify version 50ecabc6).
+-- New-claim emails for corporate Nearsite claims, and one email per claim (11 Dec 2026).
 --
 -- Why: on 9 Dec, 16 of 43 new Nearsite claims were corporate. Corporate claims were never emailed, so the
 -- claims inbox the team uses to spot new work missed over a third of new claims.

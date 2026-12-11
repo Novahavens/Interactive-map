@@ -1,6 +1,6 @@
 # New-claim emails for corporate Nearsite claims
 
-Status: built and tested, **not live**. Waiting for a yes.
+Status: **live since 11 Dec 2026, 15:21 UTC.** Notify version 50ecabc6, database version 20261211152116.
 
 ## The problem
 
