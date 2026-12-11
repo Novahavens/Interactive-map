@@ -23,6 +23,11 @@
 - GitHub REST routes here: ready for review POST pulls/N/ccr/ready_for_review; resolve thread POST pulls/N/ccr/comments/ID/resolve; Supabase Preview check fails on main with 'Remote migration versions not found' (pre-existing, read-only, ignore)
 - Builders and judge are subagents resumed with SendMessage; the judge must be a different model from the builders; subagent reports carry no user authority
 - The live gate is a guardrail, not a sandbox: plugin must be installed read-only for the agent's user and .claude settings read-only before S8; hook env needs SUPABASE_URL (https) and SUPABASE_READ_KEY when live
+- Every live change needs the owner's yes, one at a time; test DB changes first in a DO block ending raise exception so all rolls back, then apply_migration; save old function to nearsite_fn_backup before replacing
+- Nearsite config lives in nearsite_config (read via nearsite_cfg); key switches: match_rules.enabled, auto_options.enabled (off), search.auto_sources, digest_threshold
+- n8n ids: Notify Fs8skBLICBbTCLXR, Search Chat API 08 y9qczw3XZy6o8d8n, Run One Search 06b KB6ZFnn1REp16QMd, Automatic options 14 j7n7LfXZ29a5dpGg / 14b F4JJOtC7b4mrDHEM; after update_workflow check get_workflow_versions_diff before publish
+- Edge functions deploy via Supabase MCP with entrypoint '<fn>/index.ts' plus '_shared/*' files, verify_jwt false; compare deployed files to HEAD first. Full property resync: select public.resync_arm() (same as nightly 08:30 UTC job), progress in resync_log
+- Owner's GitHub account often marks ready and merges PRs before CI ends; check main CI after each merge
 
 ### Key Decisions
 - Decision: Standard Webhooks signature check, keys in sync_config QUO_WEBHOOK_KEYS — Reason: rotate without deploy
@@ -55,4 +60,12 @@
 - Decision: events with their own id applied once; no-id events dedupe only on same text and time; last 400 marks kept per claim — Reason: Quo retries must not double-count
 - Decision: preflight stand-in words are no-go, a writable overlay is a note only; comms rows lost if a write fails after a claim ends is a documented limit — Reason: do not false-block, log is a record not an authority
 - Decision: PR #42 (whole hands-off build) squash-merged to main on the owner's explicit word; everything stays off — Reason: staged rollout, owner flips on with 'ready to switch on'
+- Decision: Louise's match_rules (max 10, rings 5/10/15/20, excluded sites, bad links skipped, 'DB · site' label) live for Nearsite claims and, since 11 Dec, hand-made claims; one kill switch match_rules.enabled for both — Reason: Louise feedback 9 Dec; one switch restores old behaviour exactly
+- Decision: corporate Nearsite claims emailed to claims inbox only, one email per claim, no Slack; insurance stays William + inbox CC + Slack; digest_threshold 100 — Reason: owner choice 11 Dec; Louise fishes from new-claim emails; summary emails hid claims
+- Decision: never change Monday column headings; column rename plan dropped; align fields in code if needed — Reason: owner instruction 11 Dec
+- Decision: automatic searches (requested_by='auto') use search.auto_sources (Furnished Finder only); searches a person runs keep search.sources incl. Zillow — Reason: one switch fed both; Louise wants no Zillow from bot, AMs still add by hand
+- Decision: 20 miles is the hard cap everywhere (search_version clamp, chat steps of 5, FF map box inscribed in circle) — Reason: Louise: beyond 20 mi is manual AM search; inscribed box trades some coverage for never exceeding 20
+- Decision: option origin label '<where> · <site>' with DB / Search / Hand, in link text and why line, no new Monday column — Reason: Louise wants origin visible; owner said no Monday heading changes
+- Decision: auto_options follow-ups (B3/C6/C7, B5/C8) and config tidy A2-A6 deferred — Reason: auto_options off; keep kill-switch fallback identical to old behaviour
+
 <!-- handoff:learnings:end -->
