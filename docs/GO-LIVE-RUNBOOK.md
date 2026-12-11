@@ -78,6 +78,7 @@ The live gate is a guardrail inside the agent's own session, not a sandbox. Thes
   6. `supabase/migrations/20261202_claim_search_switch.sql`
 - Check: the agent tables exist and are empty; the functions `map_agent_cockpit` and the two `map_search_switch_*` functions exist; `anon` cannot read any agent table directly; the map still answers `/api/health` and `/api/claims/active` as before. Run the read-only parts of `tests/sql/search-switch-rollback.sql`.
 - Undo: each migration's header lists what to drop. Drop in reverse order. Nothing reads these tables until S2.
+- Not in this list: `supabase/migrations/20261211_ff_enrich.sql` (Furnished Finder details agent). It is applied with its own dry run, not at go-live, and only on the owner's yes.
 - Note: all six are additive. No existing table or function is changed.
 
 ### S2. Turn on the cockpit in the map
