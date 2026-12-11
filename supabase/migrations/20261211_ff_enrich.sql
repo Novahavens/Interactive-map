@@ -67,6 +67,21 @@ revoke all on public.ff_enrich_log from public, anon, authenticated;
 grant all on public.ff_enrich_log to service_role;
 
 -- 3. The next homes to read.
+-- Stop sign: true when the last three log rows after resume_after all failed. Used by ff_enrich_due and ff_enrich_record.
+create or replace function public.ff_enrich_stopped()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select (select count(*) from (
+            select status from public.ff_enrich_log
+             where created_at > coalesce((select (value->>'resume_after')::timestamptz from public.nearsite_config where key = 'ff_enrich'), '-infinity'::timestamptz)
+             order by created_at desc, id desc limit 3) s
+          where s.status in ('page_unreadable', 'write_failed')) = 3
+$$;
+
 create or replace function public.ff_enrich_due(p_limit integer default null)
 returns jsonb
 language plpgsql
@@ -91,11 +106,7 @@ begin
 
   -- Stop sign: three pages in a row unreadable or failed writes = stop, and a person looks at ff_enrich_log.
   -- To resume, set nearsite_config ff_enrich.resume_after to the time the person checked (rows before it are ignored).
-  if (select count(*) from (
-        select status from public.ff_enrich_log
-         where created_at > coalesce((cfg->>'resume_after')::timestamptz, '-infinity'::timestamptz)
-         order by created_at desc, id desc limit 3) s
-       where s.status in ('page_unreadable', 'write_failed')) = 3 then
+  if public.ff_enrich_stopped() then
     return jsonb_build_object('enabled', true, 'live', v_live, 'run_id', null, 'homes', '[]'::jsonb, 'stopped', true,
                               'stop_reason', 'three failures in a row: a person checks ff_enrich_log, then sets resume_after');
   end if;
@@ -172,6 +183,13 @@ begin
   end if;
   if not v_enabled then
     return jsonb_build_object('ok', true, 'status', 'off', 'monday', '{}'::jsonb);
+  end if;
+
+  -- Stop sign applies to Monday writes too, so a batch already running stops. Nothing is logged while stopped,
+  -- so the failure streak stays as it is and only a person's resume_after clears it.
+  if public.ff_enrich_stopped() then
+    return jsonb_build_object('ok', true, 'status', 'stopped', 'monday', '{}'::jsonb,
+                              'stop_reason', 'three failures in a row: a person checks ff_enrich_log, then sets resume_after');
   end if;
 
   -- A repeat of the same call (retry) gets the first answer back and logs nothing new.
@@ -298,6 +316,8 @@ $$;
 -- 7. service_role only.
 revoke all on function public.ff_enrich_daily_report(date)        from public, anon, authenticated;
 grant execute on function public.ff_enrich_daily_report(date)     to service_role;
+revoke all on function public.ff_enrich_stopped()                      from public, anon, authenticated;
+grant execute on function public.ff_enrich_stopped()                      to service_role;
 revoke all on function public.ff_enrich_due(integer)              from public, anon, authenticated;
 revoke all on function public.ff_enrich_record(jsonb)             from public, anon, authenticated;
 revoke all on function public.ff_enrich_confirm(bigint, boolean, text) from public, anon, authenticated;
