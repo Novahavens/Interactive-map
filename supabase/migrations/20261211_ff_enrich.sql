@@ -9,6 +9,9 @@
 --   public.ff_enrich_record(jsonb) checks one page result, logs it, returns the monday values to write
 --                                 (only for cells still blank right now, and only when live is true)
 --   public.ff_enrich_confirm(...) the workflow reports whether the monday write worked
+--   public.ff_enrich_daily_report(day) William's daily counts: looked at, would fill, filled, skipped, unreadable
+--   Stop sign: three pages in a row unreadable or failed writes stops the run (ff_enrich_due returns no homes).
+--              To resume, set nearsite_config ff_enrich.resume_after to the time a person checked.
 --
 -- Switches: off (enabled=false) -> dry run (enabled=true, live=false: reads and logs "would write", writes nothing)
 --           -> live (enabled=true, live=true).
@@ -17,6 +20,7 @@
 --
 -- UNDO (nothing else depends on these):
 --   drop function if exists public.ff_enrich_confirm(bigint, boolean, text);
+--   drop function if exists public.ff_enrich_daily_report(date);
 --   drop function if exists public.ff_enrich_record(jsonb);
 --   drop function if exists public.ff_enrich_due(integer);
 --   drop table if exists public.ff_enrich_log;
@@ -84,6 +88,18 @@ begin
   if not v_enabled then
     return jsonb_build_object('enabled', false, 'live', false, 'run_id', null, 'homes', '[]'::jsonb);
   end if;
+
+  -- Stop sign: three pages in a row unreadable or failed writes = stop, and a person looks at ff_enrich_log.
+  -- To resume, set nearsite_config ff_enrich.resume_after to the time the person checked (rows before it are ignored).
+  if (select count(*) from (
+        select status from public.ff_enrich_log
+         where created_at > coalesce((cfg->>'resume_after')::timestamptz, '-infinity'::timestamptz)
+         order by created_at desc, id desc limit 3) s
+       where s.status in ('page_unreadable', 'write_failed')) = 3 then
+    return jsonb_build_object('enabled', true, 'live', v_live, 'run_id', null, 'homes', '[]'::jsonb, 'stopped', true,
+                              'stop_reason', 'three failures in a row: a person checks ff_enrich_log, then sets resume_after');
+  end if;
+
   v_limit := least(coalesce(p_limit, v_per_run), v_per_run);
 
   select coalesce(jsonb_agg(jsonb_build_object('monday_item_id', d.monday_item_id, 'url', d.property_link, 'blank', d.blank)
@@ -257,7 +273,31 @@ begin
 end
 $$;
 
--- 6. service_role only.
+-- 6. Daily report (William's receipts summary): counts for one day, no addresses, no owner details.
+create or replace function public.ff_enrich_daily_report(p_day date default current_date)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select jsonb_build_object(
+    'day', p_day,
+    'homes_looked_at',    count(*),
+    'would_fill',         count(*) filter (where status = 'would_write'),
+    'filled',             count(*) filter (where status = 'written'),
+    'write_failed',       count(*) filter (where status = 'write_failed'),
+    'skipped',            count(*) filter (where status in ('skipped', 'nothing_to_write')),
+    'unreadable',         count(*) filter (where status = 'page_unreadable'),
+    'out_of_range_values', count(*) filter (where rejected <> '{}'::jsonb)
+  )
+  from public.ff_enrich_log
+  where created_at >= p_day::timestamptz and created_at < (p_day + 1)::timestamptz
+$$;
+
+-- 7. service_role only.
+revoke all on function public.ff_enrich_daily_report(date)        from public, anon, authenticated;
+grant execute on function public.ff_enrich_daily_report(date)     to service_role;
 revoke all on function public.ff_enrich_due(integer)              from public, anon, authenticated;
 revoke all on function public.ff_enrich_record(jsonb)             from public, anon, authenticated;
 revoke all on function public.ff_enrich_confirm(bigint, boolean, text) from public, anon, authenticated;
