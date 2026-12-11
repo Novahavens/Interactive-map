@@ -42,6 +42,8 @@ jobs:
         env:
           MAP_FEATURES: all
           BASE: http://localhost:3100
+          # An example id, not a real extension: with it set, the Send all suite runs in full against a stand-in.
+          NEXT_PUBLIC_NH_EXTENSION_ID: abcdefghijklmnopabcdefghijklmnop
         run: |
           npx next dev -p 3100 > next-dev.log 2>&1 &
           npx --yes wait-on@8.0.3 -t 120000 http://localhost:3100/api/health
@@ -119,7 +121,27 @@ jobs:
       - run: node --test extension/content.test.cjs
         env:
           JSDOM_DIR: ${{ runner.temp }}/deps
+      - name: The extension's Send all batch (stand-in Chrome, nothing opened or sent)
+        run: node --test extension/background.test.cjs
+        env:
+          JSDOM_DIR: ${{ runner.temp }}/deps
       - run: node --test tests/db/migration.test.mjs
+        env:
+          PGLITE_DIR: ${{ runner.temp }}/deps
+      - name: The map's search switch migration (in-memory Postgres; the agent reads this table)
+        run: node --test tests/db/search_switch.test.mjs
+        env:
+          PGLITE_DIR: ${{ runner.temp }}/deps
+      - name: The comms log and assignments migration (in-memory Postgres, with the map's switch writing to it)
+        run: node --test tests/db/comms.test.mjs
+        env:
+          PGLITE_DIR: ${{ runner.temp }}/deps
+      - name: What the agent writes, read by the map's cockpit function (in-memory Postgres)
+        run: node --test tests/db/cockpit_contract.test.mjs
+        env:
+          PGLITE_DIR: ${{ runner.temp }}/deps
+      - name: The map-score migration against the agent's rubric (in-memory Postgres)
+        run: node --test tests/db/map_score_rubric.test.mjs
         env:
           PGLITE_DIR: ${{ runner.temp }}/deps
       - name: Dry run on the fictional fixtures (nothing sent)

@@ -26,9 +26,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import checker, claims as C, pricing
+from . import approvals as A, checker, claims as C, pricing
 
-GRAPH_VERSION = "2026-11-26.1"
+GRAPH_VERSION = "2026-12-02.1"
 
 Guard = Callable[[dict, dict, dict, dict, datetime], "tuple[bool, str]"]
 
@@ -78,7 +78,7 @@ def _no(reason: str) -> tuple[bool, str]:
 def submit_ready(claim: dict, home: dict, cfg: dict, now: datetime) -> tuple[bool, list, dict]:
     """Checker verdict on everything except the approvals, which the claim gate handles."""
     q = pricing.quote(claim, home, cfg).to_dict()
-    v = checker.check_submit(claim, home, q, {"now": now, "approvals": {p: "approved" for p in cfg["approvals"]["nearsite_required"]},
+    v = checker.check_submit(claim, home, q, {"now": now, "approvals": {p: "approved" for p in A.required(cfg)},
                                                "management_ok_markup": home.get("management_ok_markup")}, cfg)
     return v.passed, v.blockers, q
 
@@ -289,14 +289,17 @@ def gc_any_ready(claim, _h, facts, cfg, now):
 
 
 def gc_submit(claim, _h, facts, cfg, now):
-    """Guard for queuing the submit: Submit pressed and (Nearsite) both approvals in."""
+    """Guard for queuing the submit: Submit pressed and (Nearsite) every configured approver approved."""
     if not facts.get("submit_pressed"):
         return _no("waiting for a person to press Submit")
     if claim.get("source", "nearsite") == "nearsite":
+        need = A.required(cfg)
+        if not need:
+            return _no("no approvers are set in the config, so nothing can be submitted")
         ap = facts.get("approvals") or {}
-        missing = [cfg["approvals"]["people"][p]["name"] for p in cfg["approvals"]["nearsite_required"] if ap.get(p) != "approved"]
+        missing = [p for p in need if ap.get(p) != "approved"]
         if missing:
-            return _no("waiting for approval from " + " and ".join(missing))
+            return _no("waiting for approval from " + A.names(cfg, missing))
     return _ok("Submit pressed and approvals in")
 
 
@@ -367,7 +370,7 @@ CLAIM_EDGES = [
                                                "no home is being verified any more"), "back to outreach"),
     Edge("ready", "lost", gc_dead, "expired"),
     Edge("ready", "verifying", gc_fell_back({"ready"}, "no home is ready any more"), "back to verifying"),
-    Edge("ready", "submitted", gc_submit, "submit", gates=("human_submit", "approvals_both", "switch_nearsite_writes", "ticket"),
+    Edge("ready", "submitted", gc_submit, "submit", gates=("human_submit", "approvals", "switch_nearsite_writes", "ticket"),
          work="submit_claim", switch="nearsite_writes",
          done=lambda c, h, f, cfg, now: (bool(f.get("submitted_homes")), "submit done")),
     Edge("submitted", "won", gc_outcome("won"), "won"),
@@ -377,7 +380,7 @@ CLAIM_EDGES = [
 GATES = {
     "human_pick": "A person ticks or Xs each home in the map",
     "human_submit": "A person presses Submit on the claim",
-    "approvals_both": "William and Lou both press Approve in Slack (Nearsite claims)",
+    "approvals": "Every approver in config approvals.nearsite_required presses Approve in Slack (Nearsite claims)",
     "checker_outreach": "Checker passes the landlord message",
     "checker_call": "Checker passes the call (written consent, credits, hours)",
     "checker_submit": "Checker passes the home for submission",
@@ -386,6 +389,7 @@ GATES = {
     "switch_quo_calls": "Live switch quo_calls is on",
     "switch_nearsite_writes": "Live switch nearsite_writes is on",
     "human_resolve": "A person decides what happens to a home the agent couldn't finish",
+    "search_switch": "A person turned on Search furnished homes for the claim in the map (every kind of work waits for it)",
 }
 
 

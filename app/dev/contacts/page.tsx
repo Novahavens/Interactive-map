@@ -1,11 +1,13 @@
 "use client";
 
-// Dev-only preview of the Contacts extras (pillar F): Find phone, Text templates, the outreach line.
+// Dev-only preview of the Contacts extras (pillar F): Find phone, Text templates, the outreach line, and the
+// heading of the Quo contact history.
 // "Every state" is drawn from fixed data, with no requests. "Live" uses the real components against the
 // real routes (tests/browser/contacts.mjs mocks them per property id). Fictional data only.
 import { useEffect, useState } from "react";
 import { notFound } from "next/navigation";
 import ContactActions from "@/components/property/ContactActions";
+import ContactDigest from "@/components/property/ContactDigest";
 import FindPhone, { FindPhoneView } from "@/components/property/FindPhone";
 import OutreachLine from "@/components/property/OutreachLine";
 import type { PhoneState } from "@/lib/phone-lookup-ui";
@@ -145,6 +147,9 @@ export default function ContactsPreview() {
           </Case>
           <Case tag="Outreach · flag off (no request)" id="live-outreach-disabled">
             <OutreachLine propertyId="9900000505" enabled={false} />
+          </Case>
+          <Case tag="Contact history · shows only when Quo is connected" id="live-digest">
+            <ContactDigest propertyId="9900000601" />
           </Case>
         </Card>
       </div>

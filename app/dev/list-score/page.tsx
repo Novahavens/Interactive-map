@@ -170,6 +170,7 @@ function Preview() {
               ["Selected", "out-selected", { home: byId(HOME.zillowExact), selected: true }],
               ["Hovered from the map", "out-hovered", { home: byId(HOME.ffArea), hovered: true }],
               ["No rent, no score", "out-bare", { home: { ...byId(HOME.ffAsked), rent: null, beds: null, baths: null } }],
+              ["Another site (no logo: keeps its letter)", "out-other", { home: { ...byId(HOME.zillowExact), source: "apartments_com" } }],
             ] as [string, string, Partial<React.ComponentProps<typeof OutsideRow>> & { home: OutsideHome }][]
           ).map(([title, state, props]) => (
             <Card key={state} title={title} state={state}>

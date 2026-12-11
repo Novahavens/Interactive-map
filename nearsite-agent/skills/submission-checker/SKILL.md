@@ -15,11 +15,11 @@ Never accept a pass that someone else computed. Load the claim and the home from
 - Call: `ns.py check-call --claim c.json --home h.json --ctx ctx.json`
 - Submit: `ns.py check-submit --claim c.json --home h.json --ctx ctx.json` (ctx holds `approvals` read from the agent_approvals table)
 
-Then read the payload the sub-agent built and compare it with the engine's own: `ns.py nearsite-payloads` or `ns.py email-option`. Any difference in rent per day, deposit, fees, notice, contact or property name is a blocker. On Nearsite's Review screen, the `nearsite-submit` skill compares what the page shows with the payload; a mismatch is a blocker too.
+Then read the payload the sub-agent built and compare it with the engine's own: `ns.py nearsite-payloads` or `ns.py email-option`. Any difference in rent per day, deposit, fees, notice, contact or property name is a blocker. On Nearsite, the run itself compares the Review step with the expected values and submits only when every one is equal; afterwards `ns.py browser-verify` compares what the run returned with the payload. A mismatch is a blocker too.
 
 ## What it checks
 
-See `references/rules.md`. In short: verified by the landlord, every required field, address starts with a house number, apartments have a floor, bedrooms, dates cover the stay, pets confirmed, needs from the notes (no stairs, parking), quote under the budget, markup at least the floor in `pricing` unless management agreed, claim not expired, Nearsite contact set, and both William's and Lou's approvals.
+See `references/rules.md`. In short: verified by the landlord, every required field, address starts with a house number, apartments have a floor, bedrooms, dates cover the stay, pets confirmed, needs from the notes (no stairs, parking), quote under the budget, markup at least the floor in `pricing` unless management agreed, claim not expired, Nearsite contact set, and the approval of every approver in `approvals.nearsite_required` (today William).
 
 ## Return
 
@@ -27,4 +27,4 @@ See `references/rules.md`. In short: verified by the landlord, every required fi
 {"stage": "submit", "passed": false, "blockers": ["Claim needs no stairs (notes), and the home is not confirmed single level."], "warnings": []}
 ```
 
-A pass is what lets `ns.py issue-ticket` mint the one-time gate ticket. Without it the live gate blocks the submit click or email send.
+A pass is what lets `ns.py issue-ticket` mint the one-time gate ticket and `ns.py browser-spec` sign a run that saves or submits on Nearsite. Without both the live gate blocks the Nearsite run; without the ticket it blocks the email send.

@@ -594,3 +594,30 @@ a:focus-visible,
   height: 100%;
   border-radius: inherit;
 }
+
+/* ---------- Brand logos where a name used to be printed (components/BrandLogo.tsx) ---------- */
+/* Zillow, Furnished Finder and Quo are square colour icons with the corners of .nh-src--logo; Nearsite is drawn
+   inline in the text colour. A logo never shrinks in a flex row and sits mid-line when it follows words. */
+.nh-brand {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+}
+img.nh-brand {
+  border-radius: 22%;
+}
+/* Tabs and menus switch pointer events off on every svg inside them; the logo keeps its hover name. */
+svg.nh-brand {
+  pointer-events: auto;
+}
+/* Furnished Finder: its key icon, then its name. */
+.nh-brand-named {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  /* As tall as its icon, so it never stretches the line it sits in. */
+  line-height: 1;
+  vertical-align: middle;
+  white-space: nowrap;
+}

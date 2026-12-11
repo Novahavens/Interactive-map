@@ -1,6 +1,7 @@
 // Contacts extras (pillar F) on the dev preview page /dev/contacts: Find phone in every state with the
 // exact requests it makes, the Text templates menu (keyboard and the Quo link of each entry), the outreach
-// line, and "flags off = today's ContactActions". Every route is mocked; nothing is written anywhere.
+// line, "flags off = today's ContactActions", and the heading of the Quo contact history (Quo's logo for the
+// word). Every route is mocked; nothing is written anywhere.
 //
 //   BASE=http://localhost:3106 node tests/browser/contacts.mjs [screenshot-dir]
 import fs from "node:fs";
@@ -26,6 +27,18 @@ const daysAgo = (n) => new Date(Date.now() - n * 86_400_000).toISOString();
 const dayLabel = (iso) => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" }).format(new Date(iso));
 const OLD = daysAgo(3);
 const quo = (number, text) => `openphone://message?number=${encodeURIComponent(number)}&selectedAsFallback=true${text ? `&text=${encodeURIComponent(text)}` : ""}`;
+// What GET /api/properties/:id/contact answers for the contact history case (fictional).
+const DIGEST = {
+  enabled: true,
+  numbers: [{ label: "Owner", phone: E164 }],
+  digest: {
+    calls: { total: 1, outgoing: 1, incoming: 0, missed: 0, last: { at: "2026-11-24T16:00:00Z", direction: "outgoing", by: "Will", answered: true, durationSec: 190 }, truncated: false },
+    texts: { sent: 0, received: 0, last: null, truncated: false },
+    lastContactAt: "2026-11-24T16:00:00Z",
+    unread: 0,
+  },
+};
+const imgLoaded = (loc) => loc.evaluate((i) => i.complete && i.naturalWidth > 0);
 
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
 
@@ -56,7 +69,13 @@ async function open(name, { w = 1440, h = 1000, theme = "light", reporter = "Wil
   );
   const requests = [];
   const posts = {};
-  await ctx.route("**/api/health", (r) => r.fulfill({ json: { ok: true, dryRun: true, quo: false } }));
+  // Quo reads as connected, so the contact history heading shows; its own states are tests/browser/contact-digest.mjs.
+  await ctx.route("**/api/health", (r) => r.fulfill({ json: { ok: true, dryRun: true, quo: true } }));
+  await ctx.route(/\/api\/properties\/(\d+)\/contact$/, (route) => {
+    const id = /properties\/(\d+)\//.exec(route.request().url())[1];
+    requests.push({ id, method: route.request().method(), path: new URL(route.request().url()).pathname, body: null, type: null });
+    return route.fulfill({ json: DIGEST });
+  });
   await ctx.route(/\/api\/properties\/(\d+)\/find-phone$/, async (route) => {
     const req = route.request();
     const id = /properties\/(\d+)\//.exec(req.url())[1];
@@ -349,6 +368,23 @@ const RATE = "Hi Marisol, it's Will from Nova Havens about 1418 Juniper Ct. Can 
   check("outreach: GET /api/properties/:id/outreach for each", new Set(outs.map((r) => r.id)).size === 4 && outs.length <= 8 && outs.every((r) => r.method === "GET" && r.path === `/api/properties/${r.id}/outreach`), JSON.stringify(outs.map((r) => r.id)));
   check("outreach given as a prop is worded the same (Nov 24 fixture)", (await c("outreach-asked").locator("p[aria-live]").innerText()) === "Asked Nov 24 · no reply yet" && (await c("outreach-replied").locator("p[aria-live]").innerText()).trim() === "Replied Nov 25");
 
+  // Contact history: Quo's logo stands where the word was, and the heading is still called "… Quo"
+  {
+    const history = c("live-digest").locator("details");
+    const heading = history.locator("summary");
+    const logo = heading.locator('img[data-brand="quo"]');
+    // (innerText follows the heading's uppercase styling)
+    check("contact history: the heading shows Quo's logo in place of the word", (await text(heading)) === "CONTACT HISTORY ·" && (await logo.count()) === 1 && (await imgLoaded(logo)), await text(heading));
+    check("contact history: the logo is named Quo for screen readers and on hover", (await logo.getAttribute("alt")) === "Quo" && (await logo.getAttribute("title")) === "Quo" && /- text: Contact history ·\s*\n\s*- img "Quo"/.test(await heading.ariaSnapshot()), await heading.ariaSnapshot());
+    const size = await logo.evaluate((i) => { const r = i.getBoundingClientRect(); return [r.width, r.height]; });
+    check("contact history: the logo is 14 px square", size[0] === 14 && size[1] === 14, size.join(" × "));
+    check("contact history: Quo is not asked before the heading is opened", of(requests, "9900000601", "GET").length === 0);
+    await heading.click();
+    await history.getByText("Last call Nov 24 · Will · 3 min").waitFor();
+    check("contact history: opening it reads GET /api/properties/:id/contact", of(requests, "9900000601", "GET").length === 1 && of(requests, "9900000601", "GET")[0].path === "/api/properties/9900000601/contact");
+    await heading.click();
+  }
+
   await p.screenshot({ path: `${OUT}/desktop-light.png`, fullPage: true });
   await ctx.close();
 }
@@ -366,6 +402,7 @@ const RATE = "Hi Marisol, it's Will from Nova Havens about 1418 Juniper Ct. Can 
   const bg = await menu.evaluate((e) => getComputedStyle(e).backgroundColor);
   const pageBg = await p.evaluate(() => getComputedStyle(document.body).backgroundColor);
   check("dark: the menu takes the dark surface", bg !== "rgb(255, 255, 255)", `${bg} on ${pageBg}`);
+  check("dark: Quo's logo on the contact history heading has loaded", await imgLoaded(c("live-digest").locator('summary img[data-brand="quo"]')));
   await p.screenshot({ path: `${OUT}/desktop-dark-menu.png` });
   await ctx.close();
 }

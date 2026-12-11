@@ -31,14 +31,15 @@ def seeded(store, claims, cfg):
 
 
 def status(store, hk):
-    return store.load()["claims"]["90003"]["homes"][hk]["status"]
+    return store.load()["claims"]["nearsite:90003"]["homes"][hk]["status"]
 
 
 def test_graph_is_valid_and_exports():
     assert G.validate() == []
     ex = G.export()
     assert ex["version"] == G.GRAPH_VERSION
-    assert {"human_pick", "approvals_both", "checker_submit"} <= set(ex["gates"])
+    assert {"human_pick", "approvals", "checker_submit"} <= set(ex["gates"])
+    assert "nearsite_required" in ex["gates"]["approvals"]      # the gate points at the config list, names nobody
     assert "flowchart LR" in G.to_mermaid("home") and "flowchart LR" in G.to_mermaid("claim")
 
 
@@ -61,7 +62,7 @@ def test_new_claim_queues_sourcing_once(store, claims, cfg):
 def test_nothing_moves_without_a_person(seeded, cfg):
     store, hks = seeded
     H.tick(store, cfg, at(2), env={})
-    s = store.load()["claims"]["90003"]
+    s = store.load()["claims"]["nearsite:90003"]
     assert s["stage"] == "sourcing" and all(h["status"] == "suggested" for h in s["homes"].values())
     assert "tick" in s["waiting_on"] or "person" in s["waiting_on"]
 
@@ -89,7 +90,7 @@ def test_checker_blocks_outreach_without_a_way_to_reach_landlord(seeded, cfg):
     store, hks = seeded
     H.ingest(store, {"type": "human_pick", "claim": "90003", "home": hks[1], "decision": "accept"}, at(2))
     H.tick(store, cfg, at(3), env={})
-    h = store.load()["claims"]["90003"]["homes"][hks[1]]
+    h = store.load()["claims"]["nearsite:90003"]["homes"][hks[1]]
     assert h["status"] == "accepted" and "No way to reach the landlord" in h["waiting_on"]
     assert not [w for w in store.load()["work"].values() if w["home_key"] == hks[1]]
 
@@ -158,15 +159,15 @@ def test_verified_home_passes_checker_and_waits_for_people(seeded, fx, cfg):
     store, hks = seeded
     hk = _walk_to_called(store, hks, fx, cfg)
     H.tick(store, cfg, at(7), env={})
-    s = store.load()["claims"]["90003"]
+    s = store.load()["claims"]["nearsite:90003"]
     assert s["homes"][hk]["status"] == "ready" and s["stage"] == "ready"
     H.ingest(store, {"type": "submit_pressed", "claim": "90003"}, at(8))
-    H.ingest(store, {"type": "approvals", "claim": "90003", "approvals": {"william": "approved"}}, at(8))
+    H.ingest(store, {"type": "approvals", "claim": "90003", "approvals": {"someone_else": "approved"}}, at(8))
     H.tick(store, cfg, at(9), env={})
-    s = store.load()["claims"]["90003"]
-    assert s["stage"] == "ready" and cfg["approvals"]["people"]["lou"]["name"] in s["waiting_on"]
+    s = store.load()["claims"]["nearsite:90003"]
+    assert s["stage"] == "ready" and s["waiting_on"] == "waiting for approval from " + cfg["approvals"]["people"]["william"]["name"]
     assert not [w for w in store.load()["work"].values() if w["kind"] == "submit_claim"]
-    H.ingest(store, {"type": "approvals", "claim": "90003", "approvals": {"william": "approved", "lou": "approved"}}, at(10))
+    H.ingest(store, {"type": "approvals", "claim": "90003", "approvals": {"william": "approved"}}, at(10))
     H.tick(store, cfg, at(11), env={})
     sub = [w for w in store.load()["work"].values() if w["kind"] == "submit_claim"]
     assert len(sub) == 1 and sub[0]["status"] == "held_switch_off" and sub[0]["agent"] == "nearsite-agent"
@@ -185,9 +186,9 @@ def test_failing_check_goes_to_a_person_then_back(seeded, fx, cfg):
     H.tick(store, cfg, at(7), env={})
     assert status(store, hk) == "verified"
     H.tick(store, cfg, at(8), env={})
-    h = store.load()["claims"]["90003"]["homes"][hk]
+    h = store.load()["claims"]["nearsite:90003"]["homes"][hk]
     assert h["status"] == "needs_person" and "photo link" in h["history"][-1]["why"]
-    s = store.load(); s["claims"]["90003"]["homes"][hk]["facts"]["photos_url"] = "https://example.com/p"; store.save(s)
+    s = store.load(); s["claims"]["nearsite:90003"]["homes"][hk]["facts"]["photos_url"] = "https://example.com/p"; store.save(s)
     H.ingest(store, {"type": "person_action", "claim": "90003", "home": hk, "action": "resume", "resume_to": "verified"}, at(9))
     H.tick(store, cfg, at(10), env={})
     assert status(store, hk) == "ready"
@@ -196,7 +197,7 @@ def test_failing_check_goes_to_a_person_then_back(seeded, fx, cfg):
 def test_expired_claim_is_lost(seeded, cfg):
     store, hks = seeded
     H.tick(store, cfg, datetime(2026, 12, 1, 1, tzinfo=timezone.utc), env={})
-    assert store.load()["claims"]["90003"]["stage"] == "lost"
+    assert store.load()["claims"]["nearsite:90003"]["stage"] == "lost"
 
 
 def test_explain_tells_the_story(seeded, fx, cfg):

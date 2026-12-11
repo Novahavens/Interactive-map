@@ -14,4 +14,4 @@
 | Application fee per adult, admin fee, cleaning and non-refundable pet fee at least their minimums, deposit passed through | Master Markup Calculator (values in the private config overlay) |
 | Utility caps by bedrooms (`pricing.utility_caps`) | Master Markup Calculator (values in the private config overlay) |
 | Quote never over the Nearsite budget or the FRV | Claim |
-| Both William and Lou approve Nearsite submits | the owner, 26 Nov 2026 |
+| William approves Nearsite submits (config `approvals.nearsite_required`) | the owner, 2 Dec 2026, Lou removed as approver |

@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field, asdict
 from datetime import date, datetime, time, timezone
 
+from . import approvals as A
 from . import claims as C
 
 PHONE_RE = re.compile(r"(\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}")
@@ -190,10 +191,16 @@ def check_submit(claim: dict, home: dict, quote: dict, ctx: dict, cfg: dict) -> 
     if claim.get("source", "nearsite") == "nearsite":
         if not cfg["nearsite"]["proposal_contact"].get("name") or not cfg["nearsite"]["proposal_contact"].get("phone"):
             b.append("Nearsite needs a contact name and number on every proposal; none is set in the config.")
+        b += A.setup_problems(cfg)
         approvals = ctx.get("approvals") or {}
-        for person in cfg["approvals"]["nearsite_required"]:
+        for person in A.required(cfg):
             if approvals.get(person) != "approved":
-                b.append(f"Waiting for {cfg['approvals']['people'][person]['name']}'s approval in Slack.")
+                b.append(f"Waiting for {A.name(person, cfg)}'s approval in Slack.")
+        # A live submit also says which approval batch covers it: ctx["batch"] = {"id", "items"}. The approval
+        # counts only when this home, with the values it has now, is on that batch's card (approvals.batch_problems).
+        if "batch" in ctx:
+            batch = ctx["batch"] if isinstance(ctx["batch"], dict) else {}
+            b += A.batch_problems(batch.get("id"), batch.get("items"), claim, home, cfg)
     else:
         if not claim.get("adjuster_email"):
             b.append("No adjuster email on the claim to send the option to.")

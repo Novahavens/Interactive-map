@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "_note": "Every live switch is off. Nothing leaves the building until live.master AND the specific switch are true AND the environment variable NEARSITE_AGENT_LIVE=1 is set. See USER_GUIDE.md, 'Switching it on'. Real pricing, phone numbers and approvers come from the private overlay (see lib/nearsite_core/config.py), never from this file.",
+  "_note": "Every live switch is off. Nothing leaves the building until live.master AND the specific switch are true AND the environment variable NEARSITE_AGENT_LIVE=1 is set. See docs/GO-LIVE-RUNBOOK.md. Real pricing, phone numbers and approvers come from the private overlay (see lib/nearsite_core/config.py), never from this file.",
   "live": {
     "master": false,
     "quo_texts": false,
@@ -12,27 +12,37 @@
     "supabase_writes": false,
     "n8n_changes": false
   },
+  "require_search_switch": true,
+  "_require_search_switch_note": "true: a claim waits (waiting_for_switch) until a person turns on Search furnished homes for it in the map. No search, no landlord text or call and no submission before that, and an unreadable switch counts as off. Only an explicit false removes the requirement.",
   "sourcing": {
-    "target_homes": 20,
+    "target_homes": 10,
     "internal_sufficient_count": 5,
     "internal_sufficient_score": 70,
     "radius_steps_mi": [
+      5,
       10,
+      15,
       20
     ],
-    "stretch_radius_mi": 75,
+    "stretch_radius_mi": 20,
+    "_stretch_note": "The search never goes past 20 miles (rule of 9 Dec 2026). The steps are in radius_steps_mi.",
     "sources": {
       "internal": true,
       "furnished_finder": true,
-      "zillow": true,
-      "rentkey": true
+      "zillow": false,
+      "rentkey": false
     },
+    "_sources_note": "Automated search uses our own database first, then Furnished Finder. Other listing sites are added by a person only.",
     "avoid_keywords": [
       "property management",
       "leasing office",
       "apartment complex",
       "management company"
     ]
+  },
+  "scoring": {
+    "model": "evidence-v2",
+    "_note": "How homes are ranked for a claim. evidence-v2 = lib/nearsite_core/rubric.py, weighted from six months of closed claims (docs/scoring-rubric.md). v1 = the first hand-set weights, kept for comparison. Ranking only: this sends nothing."
   },
   "pricing": {
     "_example": true,
@@ -82,20 +92,15 @@
     "max_attempts": 2
   },
   "approvals": {
+    "_note": "Who must press Approve in Slack before a Nearsite submit. Code reads this list and names nobody itself. The owner, 2 Dec 2026: William only. Real names and Slack ids come from the private overlay.",
     "nearsite_required": [
-      "william",
-      "lou"
+      "william"
     ],
     "people": {
       "william": {
         "name": "Approver One",
         "full_name": "Approver One",
         "slack_user": "U00000000A1"
-      },
-      "lou": {
-        "name": "Approver Two",
-        "full_name": "Approver Two",
-        "slack_user": "U00000000B2"
       }
     },
     "ticket_ttl_minutes": 120
@@ -108,7 +113,9 @@
       "_note": "Placeholder. The real proposal contact lives in the private overlay."
     },
     "background_check": true,
-    "description_max_chars": 2000
+    "description_max_chars": 2000,
+    "browser_profile_id": "profile_placeholder",
+    "browser_max_concurrent": 2
   },
   "monday": {
     "all_claims_board": 18441658213,
@@ -132,7 +139,6 @@
       "homes_verified": "numeric_mm9f7djs",
       "options_submitted": "numeric_mm9fpndw",
       "william_approval": "color_mm9fv2t5",
-      "lou_approval": "color_mm9fgq96",
       "supabase_claim_id": "text_mm9fxyrt"
     },
     "groups": {
