@@ -1,17 +1,25 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
-const geist = Geist({
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+// The font files ship with the app (app/fonts, SIL Open Font License). Loading them from Google
+// at build time failed on Vercel, so the build no longer depends on Google's servers.
+const geist = localFont({
+  src: [
+    { path: "./fonts/Geist-Regular.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/Geist-Medium.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/Geist-SemiBold.woff2", weight: "600", style: "normal" },
+  ],
   variable: "--font-geist",
   display: "swap",
 });
 
-const geistMono = Geist_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+const geistMono = localFont({
+  src: [
+    { path: "./fonts/GeistMono-Regular.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/GeistMono-Medium.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/GeistMono-SemiBold.woff2", weight: "600", style: "normal" },
+  ],
   variable: "--font-geist-mono",
   display: "swap",
 });
