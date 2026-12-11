@@ -1,7 +1,7 @@
 import { assertEquals, assert } from "jsr:@std/assert@1";
 import {
   acceptCensus, acceptGeocodio, acceptListing, addressQueries, furnishedFinderId, parseCandidate, parseListingUrl,
-  parseStreetOnly, readFurnishedFinder, stateCode, streetCore, tidyName, type Candidate,
+  parseStreetOnly, readFurnishedFinder, stateCode, streetCore, streetOnlyName, tidyName, type Candidate,
 } from "./locate.ts";
 
 const row = (o: Partial<Candidate>): Candidate => ({
@@ -155,4 +155,49 @@ Deno.test("Furnished Finder: ids from links or names, and the board's state must
   assert(ok.ok);
   if (ok.ok) assertEquals([ok.place.precision, ok.place.address], ["approximate", "Solon, OH"]);
   assertEquals(acceptListing({ city: null, state: "TX" }, found).ok, false);
+});
+
+Deno.test("street-only name: full addresses lose city, state, zip and ', USA'; the parts go to blank columns", () => {
+  const full = streetOnlyName({ name: "123 Main St, Springfield, IL 62701, USA", city: null, state: null, zipcode: null });
+  assertEquals([full.confidence, full.name, full.city, full.state, full.zip], ["sure", "123 Main St", "Springfield", "IL", "62701"]);
+  // Columns that already hold a value are never overwritten, so nothing is filled.
+  const have = streetOnlyName({ name: "7720 Haskell Flats Dr, Las Vegas, NV 89128, USA", city: "Las Vegas", state: "NV", zipcode: "89128" });
+  assertEquals([have.confidence, have.name, have.city, have.state, have.zip], ["sure", "7720 Haskell Flats Dr", null, null, null]);
+  // A blank zip may come from the map address when it is the same street.
+  const z = streetOnlyName({ name: "960 Youngs Ln, Nashville, TN", city: "Nashville", state: "TN", zipcode: null, address: "960 Youngs Ln, Nashville, TN 37207, USA" });
+  assertEquals([z.confidence, z.zip], ["sure", "37207"]);
+});
+
+Deno.test("street-only name: house number and street only; units are not written to the name", () => {
+  assertEquals(streetOnlyName({ name: "24 Lincoln Avenue, Unit 9, Iowa City, IA", city: null, state: null, zipcode: null }).name, "24 Lincoln Avenue");
+  assertEquals(streetOnlyName({ name: "123 Main St #12, Austin, TX 78701", city: null, state: null, zipcode: null }).name, "123 Main St");
+  assertEquals(streetOnlyName({ name: "1260 Balch Rd, Madison, AL 35757, unit 9302", city: null, state: null, zipcode: null }).name, "1260 Balch Rd");
+});
+
+Deno.test("street-only name: not confident means a person looks, or the name is left alone", () => {
+  const none = (name: string) => streetOnlyName({ name, city: null, state: null, zipcode: null }).confidence;
+  assertEquals(none("1011 Bryant Ave"), "none");
+  assertEquals(none("TBD - Chelsea Cir"), "none");
+  assertEquals(none("Camp Lake Rd"), "none");
+  assertEquals(none("ID 678239_1"), "none");
+  assertEquals(none("Dallas, TX 75206"), "none");
+  assertEquals(none("Your Perfect Texas Escape, Book Now - Sleeps 7"), "none");
+  // Building name in front, city without a comma, placeholder with a city tail: proposed, never "sure".
+  const b = streetOnlyName({ name: "Aurum, 2055 Main St, Dallas, TX 75201", city: null, state: null, zipcode: null });
+  assertEquals([b.confidence, b.name], ["check", "2055 Main St"]);
+  const n = streetOnlyName({ name: "23603 Sprague Rd Columbia Station OH", city: null, state: null, zipcode: null });
+  assertEquals([n.confidence, n.name, n.city, n.state], ["check", "23603 Sprague Rd", "Columbia Station", "OH"]);
+  const t = streetOnlyName({ name: "TBD - Adelen Ln, Round Rock, TX 78664, USA", city: "Round Rock", state: "TX", zipcode: null });
+  assertEquals([t.confidence, t.name], ["check", "TBD - Adelen Ln"]);
+  // The name loses its tail only when no information is lost: no state anywhere means check.
+  assertEquals(streetOnlyName({ name: "175 Madre Street, Pasadena", city: null, state: null, zipcode: null }).confidence, "check");
+  // A column that disagrees with the name, or a map address on another street, needs a person.
+  assertEquals(streetOnlyName({ name: "9 Oak St, Springfield, IL", city: "Springfield", state: "MO", zipcode: null }).confidence, "check");
+  assertEquals(streetOnlyName({ name: "1007 Premont Ave, Waterford Township, MI 48328", city: "Waterford Township", state: "MI", zipcode: "48328", address: "2077, North Opdyke Road, Auburn Hills, Michigan, 48326, United States" }).confidence, "check");
+  // The name ends in a state but the street's end cannot be found: no proposal, flagged.
+  const u = streetOnlyName({ name: "23836 calle ganador Mission Viejo California 92691", city: null, state: null, zipcode: null });
+  assertEquals([u.confidence, u.name], ["check", "23836 calle ganador Mission Viejo California 92691"]);
+  // Same street but another house number in the map address: the pin may be on the neighbour.
+  const num = streetOnlyName({ name: "24358 Invitation Oak, San Antonio, TX 78261", city: "San Antonio", state: "TX", zipcode: "78261", address: "24339 Invitation Oak, San Antonio, TX 78261" });
+  assertEquals(num.confidence, "check");
 });

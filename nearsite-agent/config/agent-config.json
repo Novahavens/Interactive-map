@@ -15,20 +15,24 @@
   "require_search_switch": true,
   "_require_search_switch_note": "true: a claim waits (waiting_for_switch) until a person turns on Search furnished homes for it in the map. No search, no landlord text or call and no submission before that, and an unreadable switch counts as off. Only an explicit false removes the requirement.",
   "sourcing": {
-    "target_homes": 20,
+    "target_homes": 10,
     "internal_sufficient_count": 5,
     "internal_sufficient_score": 70,
     "radius_steps_mi": [
+      5,
       10,
+      15,
       20
     ],
-    "stretch_radius_mi": 75,
+    "stretch_radius_mi": 20,
+    "_stretch_note": "The search never goes past 20 miles (rule of 9 Dec 2026). The steps are in radius_steps_mi.",
     "sources": {
       "internal": true,
       "furnished_finder": true,
-      "zillow": true,
-      "rentkey": true
+      "zillow": false,
+      "rentkey": false
     },
+    "_sources_note": "Automated search uses our own database first, then Furnished Finder. Other listing sites are added by a person only.",
     "avoid_keywords": [
       "property management",
       "leasing office",
